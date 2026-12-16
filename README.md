@@ -1,4 +1,4 @@
-# LetsGo
+# Let'sGo
 
 Catalogue de sets de briques + scanner vidéo de pièces, 100 % local.
 
