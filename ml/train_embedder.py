@@ -112,9 +112,22 @@ def main():
     train_dl = DataLoader(Refs(train_items, True), shuffle=True, **kw)
     val_dl = DataLoader(Refs(val_items, False), **kw)
 
-    best = -1.0
+    best, start = -1.0, 1
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    for epoch in range(1, a.epochs + 1):
+    C.RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    point = C.RUNS_DIR / "embedder_resume.pt"
+    signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs}
+    if point.exists():
+        ck = torch.load(point, map_location="cpu", weights_only=False)
+        if ck["signature"] == signature:
+            model.load_state_dict(ck["model"])
+            head.load_state_dict(ck["head"])
+            opt.load_state_dict(ck["opt"])
+            sched.load_state_dict(ck["sched"])
+            scaler.load_state_dict(ck["scaler"])
+            best, start = ck["best"], ck["epoch"] + 1
+            print(f"Reprise de l'entraînement de l'encodeur à l'epoch {start}/{a.epochs}", flush=True)
+    for epoch in range(start, a.epochs + 1):
         model.train()
         total = 0.0
         for x, y in train_dl:
@@ -139,7 +152,13 @@ def main():
         print(f"epoch {epoch:3d}  loss {total / len(train_items):6.3f}  val top1 {acc:6.1%}", flush=True)
         if acc > best:
             best = acc
-            torch.save(model.state_dict(), C.EMBEDDER_PT)
+            torch.save(model.state_dict(), C.EMBEDDER_PT.with_suffix(".tmp"))
+            os.replace(C.EMBEDDER_PT.with_suffix(".tmp"), C.EMBEDDER_PT)
+        torch.save({"signature": signature, "epoch": epoch, "best": best,
+                    "model": model.state_dict(), "head": head.state_dict(),
+                    "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "scaler": scaler.state_dict()}, point.with_suffix(".tmp"))
+        os.replace(point.with_suffix(".tmp"), point)
 
     model.cpu().load_state_dict(torch.load(C.EMBEDDER_PT, map_location="cpu"))
     model.eval()

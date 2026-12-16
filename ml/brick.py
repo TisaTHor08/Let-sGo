@@ -1,5 +1,6 @@
 """Point d'entrée unique du pipeline.
 
+  brick.py auto                        TOUT enchaîner, avec reprise après coupure (= LANCER.bat)
   brick.py assets                      import auto : Blender, LDraw, poids, mapping catalogue
   brick.py generate scenes --count 800 vidéos synthétiques + labels YOLO
   brick.py generate refs --views 24    vues de référence de chaque pièce
@@ -26,6 +27,8 @@ def script(name, args):
 def main():
     argv = sys.argv[1:]
     match argv:
+        case ["auto", *rest]:
+            script("auto.py", rest)
         case ["assets", *rest]:
             script("fetch_assets.py", rest)
         case ["generate", ("scenes" | "refs") as mode, *rest]:

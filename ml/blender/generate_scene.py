@@ -361,6 +361,13 @@ def pick_color(rng, part):
     return int(rng.choices(codes, weights=[colors[c] for c in codes])[0])
 
 
+def too_many_crashes(marker):
+    """Compte les tentatives : un élément qui a tué Blender 2 fois est ignoré."""
+    n = int(marker.read_text() or 0) if marker.exists() else 0
+    marker.write_text(str(n + 1))
+    return n >= 2
+
+
 def run_scenes(a, lib, mats_palette, parts):
     names = list(parts)
     for idx in range(a.start, a.start + a.count):
@@ -374,6 +381,12 @@ def run_scenes(a, lib, mats_palette, parts):
             continue
         for d in (img_dir, lbl_dir, done.parent):
             d.mkdir(parents=True, exist_ok=True)
+        if too_many_crashes(done.with_suffix(".try")):
+            print(f"[scene {idx}] ignorée après 2 plantages", flush=True)
+            for f in [*img_dir.glob(f"s{idx:06d}_f*.jpg"), *lbl_dir.glob(f"s{idx:06d}_f*.txt")]:
+                f.unlink()
+            done.touch()
+            continue
         rng = random.Random(a.seed * 1_000_003 + idx)
         reset_scene()
         mats = Materials(mats_palette)
@@ -411,6 +424,9 @@ def run_refs(a, lib, mats_palette, parts):
         if done.exists():
             continue
         out.mkdir(parents=True, exist_ok=True)
+        if too_many_crashes(out / ".try"):
+            print(f"[ref {n}/{len(names)}] {part} ignorée après 2 plantages", flush=True)
+            continue
         rng = random.Random(f"{a.seed}:{part}")
         reset_scene()
         mats = Materials(mats_palette)

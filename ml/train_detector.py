@@ -1,5 +1,6 @@
 """Étage A : entraîne YOLO11 (1 classe `lego_part`) et l'exporte en ONNX."""
 import argparse
+import os
 import shutil
 
 import albumentations as A
@@ -7,6 +8,20 @@ import torch
 from ultralytics import YOLO
 
 import common as C
+
+
+def keep_resume_point(trainer):
+    # Copie atomique : une coupure pendant l'écriture de last.pt ne fait pas perdre le run.
+    dest = trainer.wdir / "resume.pt"
+    shutil.copy2(trainer.last, dest.with_suffix(".tmp"))
+    os.replace(dest.with_suffix(".tmp"), dest)
+
+
+def resumable(path, epochs):
+    if not path.exists():
+        return False
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    return ckpt.get("optimizer") is not None and 0 <= ckpt.get("epoch", -1) < epochs - 1
 
 
 def main():
@@ -29,20 +44,36 @@ def main():
         encoding="utf-8",
     )
     cuda = torch.cuda.is_available()
-    model = YOLO(str(C.WEIGHTS_DIR / f"{a.model}.pt"))
-    model.train(
-        data=str(data), epochs=a.epochs, batch=a.batch, imgsz=a.imgsz,
-        device=0 if cuda else "cpu", amp=cuda, workers=a.workers,
-        project=str(C.RUNS_DIR), name="detector", exist_ok=True,
-        degrees=10, flipud=0.5,
-        augmentations=[
-            A.MotionBlur(blur_limit=(3, 9), p=0.3),
-            A.ImageCompression(quality_range=(35, 85), p=0.4),
-            A.Downscale(scale_range=(0.5, 0.9), p=0.25),
-            A.RandomBrightnessContrast(p=0.4),
-        ],
-    )
-    best = model.trainer.best if model.trainer.best.exists() else model.trainer.last
+    augmentations = [
+        A.MotionBlur(blur_limit=(3, 9), p=0.3),
+        A.ImageCompression(quality_range=(35, 85), p=0.4),
+        A.Downscale(scale_range=(0.5, 0.9), p=0.25),
+        A.RandomBrightnessContrast(p=0.4),
+    ]
+    weights = C.RUNS_DIR / "detector" / "weights"
+    point, trained = weights / "resume.pt", weights / "trained"
+    if not trained.exists():
+        device = 0 if cuda else "cpu"
+        if resumable(point, a.epochs):
+            print("Reprise de l'entraînement du détecteur", flush=True)
+            model = YOLO(str(point))
+            model.add_callback("on_model_save", keep_resume_point)
+            model.train(resume=True, device=device, workers=a.workers,
+                        augmentations=augmentations)
+        elif not point.exists() or torch.load(
+                point, map_location="cpu", weights_only=False).get("epoch", -1) < a.epochs - 1:
+            model = YOLO(str(C.WEIGHTS_DIR / f"{a.model}.pt"))
+            model.add_callback("on_model_save", keep_resume_point)
+            model.train(
+                data=str(data), epochs=a.epochs, batch=a.batch, imgsz=a.imgsz,
+                device=device, amp=cuda, workers=a.workers,
+                project=str(C.RUNS_DIR), name="detector", exist_ok=True,
+                degrees=10, flipud=0.5, augmentations=augmentations,
+            )
+        trained.touch()
+    best = weights / "best.pt"
+    if not best.exists():
+        best = weights / "last.pt"
     onnx = YOLO(str(best)).export(format="onnx", imgsz=a.imgsz)
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(onnx, C.DETECTOR_ONNX)

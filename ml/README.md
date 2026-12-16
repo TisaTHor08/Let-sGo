@@ -9,6 +9,17 @@ Vidéo de 5 s d'une table -> pièces détectées et comptées -> sets compatible
 
 Rien d'autre à installer à la main.
 
+## Clé en main
+
+Double-clic sur **`LANCER.bat`** à la racine du projet. Il installe ce qui manque, importe les modèles
+et les pièces, génère les données, entraîne les deux modèles et construit l'index.
+
+Pour mettre en pause, ferme la fenêtre. Pour reprendre, double-clique à nouveau :
+les étapes finies sont sautées, la génération reprend à la scène/pièce en cours,
+les entraînements reprennent à la dernière epoch terminée.
+
+Le reste de cette page décrit les étapes une par une, pour qui veut les lancer à la main.
+
 ## Installation
 
 Depuis la racine du projet :
