@@ -7,3 +7,9 @@ Catalogue de sets de briques + scanner vidéo de pièces, 100 % local.
 
 Données : [Rebrickable](https://rebrickable.com/downloads/) (catalogue) et [LDraw](https://www.ldraw.org/) (géométries 3D, téléchargées à l'installation).
 LEGO® est une marque du groupe LEGO, qui ne sponsorise ni n'approuve ce projet.
+
+## Licence
+
+Logiciel libre sous [GNU AGPL-3.0](LICENSE) : utilisation, modification et redistribution autorisées, y compris commerciales, à condition de publier sous la même licence le code des versions modifiées que vous distribuez ou proposez en service en ligne.
+
+Les composants et données tiers gardent leurs propres licences (Ultralytics YOLO11 : AGPL-3.0, LDraw : CC BY, données Rebrickable : voir leurs conditions).
