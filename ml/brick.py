@@ -1,0 +1,53 @@
+"""Point d'entrée unique du pipeline.
+
+  brick.py assets                      import auto : Blender, LDraw, poids, mapping catalogue
+  brick.py generate scenes --count 800 vidéos synthétiques + labels YOLO
+  brick.py generate refs --views 24    vues de référence de chaque pièce
+  brick.py train detector              YOLO11s -> detector.onnx
+  brick.py train embedder              DINOv2-small + ArcFace -> embedder.onnx
+  brick.py index                       index vectoriel usearch
+  brick.py scan ma_video.mp4           pièces détectées + sets compatibles
+  brick.py serve                       API locale sur http://127.0.0.1:8081
+"""
+import subprocess
+import sys
+
+import common as C
+
+
+def run(cmd):
+    raise SystemExit(subprocess.call([str(x) for x in cmd]))
+
+
+def script(name, args):
+    run([sys.executable, C.ML_DIR / name, *args])
+
+
+def main():
+    argv = sys.argv[1:]
+    match argv:
+        case ["assets", *rest]:
+            script("fetch_assets.py", rest)
+        case ["generate", ("scenes" | "refs") as mode, *rest]:
+            from fetch_assets import find_blender
+
+            exe = find_blender()
+            if not exe:
+                raise SystemExit("Blender introuvable : lance d'abord `brick.py assets`.")
+            run([exe, "-b", "--factory-startup", "--python-exit-code", "1",
+                 "-P", C.ML_DIR / "blender" / "generate_scene.py", "--", mode, *rest])
+        case ["train", ("detector" | "embedder") as what, *rest]:
+            script(f"train_{what}.py", rest)
+        case ["index", *rest]:
+            script("build_index.py", rest)
+        case ["scan", *rest]:
+            script("scan.py", rest)
+        case ["serve", *rest]:
+            script("api.py", rest)
+        case _:
+            print(__doc__)
+            raise SystemExit(0 if argv in ([], ["-h"], ["--help"]) else 2)
+
+
+if __name__ == "__main__":
+    main()

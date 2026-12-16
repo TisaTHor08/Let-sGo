@@ -1,0 +1,73 @@
+[
+  {
+    "set_num": "MOC-LAB-001",
+    "name": "Compacteur Industriel Atelier V2",
+    "year": 2025,
+    "category": "Industrie & Technique",
+    "model_kind": "community",
+    "creator_name": "Atelier Briques Lyon",
+    "creator_url": "https://rebrickable.com/mocs/",
+    "source_name": "Communauté / JSON Local",
+    "img_url": "",
+    "parts": [
+      {
+        "part_num": "3001",
+        "part_name": "Brick 2 x 4",
+        "color_id": 4,
+        "color_name": "Red",
+        "color_rgb": "B40000",
+        "quantity": 18,
+        "is_spare": 0
+      },
+      {
+        "part_num": "3003",
+        "part_name": "Brick 2 x 2",
+        "color_id": 15,
+        "color_name": "White",
+        "color_rgb": "FFFFFF",
+        "quantity": 12,
+        "is_spare": 0
+      },
+      {
+        "part_num": "32054",
+        "part_name": "Technic Pin 3/4",
+        "color_id": 14,
+        "color_name": "Yellow",
+        "color_rgb": "F2CD37",
+        "quantity": 8,
+        "is_spare": 0
+      }
+    ]
+  },
+  {
+    "set_num": "MOC-LAB-002",
+    "name": "Navette Cargo Modulaire",
+    "year": 2026,
+    "category": "Espace & Sci-Fi",
+    "model_kind": "community",
+    "creator_name": "Camille_MOCs",
+    "creator_url": "https://rebrickable.com/mocs/",
+    "source_name": "Communauté / JSON Local",
+    "img_url": "",
+    "parts": [
+      {
+        "part_num": "3020",
+        "part_name": "Plate 2 x 4",
+        "color_id": 71,
+        "color_name": "Light Bluish Gray",
+        "color_rgb": "A0A5A9",
+        "quantity": 24,
+        "is_spare": 0
+      },
+      {
+        "part_num": "54200",
+        "part_name": "Slope 30 1 x 1 x 2/3",
+        "color_id": 42,
+        "color_name": "Trans-Light Blue",
+        "color_rgb": "AEE9EF",
+        "quantity": 10,
+        "is_spare": 0
+      }
+    ]
+  }
+]

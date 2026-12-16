@@ -1,0 +1,164 @@
+"""Inférence locale : vidéo de table -> pièces comptées -> sets compatibles de catalog.db."""
+import argparse
+import json
+import sqlite3
+from collections import Counter, defaultdict
+
+import cv2
+import numpy as np
+from ultralytics import YOLO
+from usearch.index import Index
+
+import common as C
+from build_index import embed, session
+
+
+def sample_frames(path, fps, max_frames):
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise ValueError(f"Impossible de lire la vidéo : {path}")
+    step = max(1.0, (cap.get(cv2.CAP_PROP_FPS) or fps) / fps)
+    frames, i, nxt = [], 0, 0.0
+    while len(frames) < max_frames:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if i >= nxt:
+            frames.append(frame)
+            nxt += step
+        i += 1
+    cap.release()
+    return frames
+
+
+def to_lab(rgb_uint8):
+    a = np.float32(rgb_uint8).reshape(-1, 1, 3) / 255
+    return cv2.cvtColor(a, cv2.COLOR_RGB2LAB).reshape(-1, 3)
+
+
+class ColorMatcher:
+    def __init__(self, colors):
+        self.ids = list(colors)
+        self.names = [colors[i]["name"] for i in self.ids]
+        rgb = [[int(colors[i]["rgb"][k:k + 2], 16) for k in (0, 2, 4)] for i in self.ids]
+        self.lab = to_lab(np.uint8(rgb))
+
+    def __call__(self, crops):
+        centers = []
+        for c in crops:
+            h, w = c.shape[:2]
+            mid = c[h // 3:max(2 * h // 3, h // 3 + 1), w // 3:max(2 * w // 3, w // 3 + 1)]
+            centers.append(np.median(to_lab(mid), axis=0))
+        lab = np.median(centers, axis=0)
+        k = int(np.linalg.norm(self.lab - lab, axis=1).argmin())
+        return int(self.ids[k]), self.names[k]
+
+
+def square_crop(img, box, pad=0.15):
+    x0, y0, x1, y1 = box
+    side = max(x1 - x0, y1 - y0) * (1 + 2 * pad)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    r = int(np.ceil(side / 2))
+    padded = cv2.copyMakeBorder(img, r, r, r, r, cv2.BORDER_REPLICATE)
+    cx, cy = int(cx) + r, int(cy) + r
+    return padded[cy - r:cy + r, cx - r:cx + r]
+
+
+def match_sets(found, parts, top=10):
+    have = Counter()
+    for item in found:
+        nums = parts.get(item["part"], {}).get("rebrickable", [item["part"]])
+        for num in nums:
+            have[num] += item["count"]
+    if not have:
+        return []
+    db = sqlite3.connect(f"{C.CATALOG_DB.as_uri()}?mode=ro", uri=True)
+    need = defaultdict(Counter)
+    for set_num, part_num, q in db.execute(
+        "SELECT set_num, part_num, SUM(quantity) FROM set_parts"
+        " WHERE is_spare = 0 GROUP BY set_num, part_num"
+    ):
+        need[set_num][part_num] += q
+    names = dict(db.execute("SELECT set_num, name FROM sets"))
+    db.close()
+    out = []
+    for set_num, req in need.items():
+        owned = sum(min(q, have[p]) for p, q in req.items())
+        if owned:
+            total = sum(req.values())
+            out.append({"set_num": set_num, "name": names.get(set_num, ""),
+                        "owned": owned, "required": total,
+                        "coverage": round(owned / total, 4)})
+    return sorted(out, key=lambda s: (-s["coverage"], -s["owned"]))[:top]
+
+
+class Scanner:
+    def __init__(self):
+        for f in (C.DETECTOR_ONNX, C.EMBEDDER_ONNX, C.INDEX_FILE, C.INDEX_META):
+            if not f.exists():
+                raise SystemExit(f"{f.name} introuvable : entraîne les modèles et lance `brick.py index`.")
+        manifest = C.load_manifest()
+        self.parts = manifest["parts"]
+        self.color = ColorMatcher(manifest["colors"])
+        self.embedder = session(C.EMBEDDER_ONNX)
+        self.labels = json.loads(C.INDEX_META.read_text(encoding="utf-8"))
+        self.index = Index(ndim=self.embedder.get_outputs()[0].shape[1], metric="cos")
+        self.index.load(C.INDEX_FILE.read_bytes())
+
+    def classify(self, crops):
+        votes = defaultdict(float)
+        for vec in embed(self.embedder, crops):
+            res = self.index.search(vec, 10)
+            best = {}
+            for key, dist in zip(res.keys, res.distances):
+                label = self.labels[int(key)]
+                best[label] = max(best.get(label, 0.0), 1 - float(dist))
+            for label, sim in best.items():
+                votes[label] += sim / len(crops)
+        return max(votes.items(), key=lambda kv: kv[1])
+
+    def scan(self, video, fps=6, max_frames=30, conf=0.25, min_hits=3):
+        frames = sample_frames(video, fps, max_frames)
+        # Nouvelle instance par vidéo : l'état ByteTrack ne doit pas fuir d'un scan à l'autre.
+        detector = YOLO(str(C.DETECTOR_ONNX), task="detect")
+        tracks = defaultdict(list)
+        for frame in frames:
+            r = detector.track(frame, persist=True, tracker="bytetrack.yaml",
+                               conf=conf, verbose=False)[0]
+            if r.boxes.id is None:
+                continue
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            for tid, box in zip(r.boxes.id.int().tolist(), r.boxes.xyxy.tolist()):
+                area = (box[2] - box[0]) * (box[3] - box[1])
+                tracks[tid].append((area, square_crop(rgb, box)))
+        counts, scores = Counter(), defaultdict(list)
+        for hits in tracks.values():
+            if len(hits) < min(min_hits, len(frames)):
+                continue
+            hits.sort(key=lambda h: -h[0])
+            crops = [c for _, c in hits[:5] if c.size]
+            if not crops:
+                continue
+            part, score = self.classify(crops)
+            key = (part, *self.color(crops))
+            counts[key] += 1
+            scores[key].append(score)
+        found = [{"part": p, "color_id": cid, "color": cname, "count": n,
+                  "score": round(float(np.mean(scores[p, cid, cname])), 3)}
+                 for (p, cid, cname), n in counts.most_common()]
+        return {"frames": len(frames), "parts": found, "sets": match_sets(found, self.parts)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("video")
+    ap.add_argument("--fps", type=float, default=6)
+    ap.add_argument("--conf", type=float, default=0.25)
+    ap.add_argument("--min-hits", type=int, default=3)
+    a = ap.parse_args()
+    result = Scanner().scan(a.video, fps=a.fps, conf=a.conf, min_hits=a.min_hits)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

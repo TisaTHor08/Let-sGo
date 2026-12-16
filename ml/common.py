@@ -1,0 +1,40 @@
+"""Chemins partagés. Bibliothèque standard uniquement (importé aussi par Blender)."""
+import json
+import os
+from pathlib import Path
+
+ML_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = ML_DIR.parent
+DATA_DIR = Path(os.environ.get("BRICK_DATA") or ML_DIR / "data").resolve()
+
+CATALOG_DB = PROJECT_DIR / "catalog.db"
+REBRICKABLE_CACHE = PROJECT_DIR / "cache"
+
+TOOLS_DIR = DATA_DIR / "tools"
+LDRAW_DIR = DATA_DIR / "ldraw"
+WEIGHTS_DIR = DATA_DIR / "weights"
+MANIFEST = DATA_DIR / "parts.json"
+SCENES_DIR = DATA_DIR / "scenes"
+REFS_DIR = DATA_DIR / "refs"
+RUNS_DIR = DATA_DIR / "runs"
+MODELS_DIR = DATA_DIR / "models"
+
+DETECTOR_ONNX = MODELS_DIR / "detector.onnx"
+EMBEDDER_PT = MODELS_DIR / "embedder.pt"
+EMBEDDER_ONNX = MODELS_DIR / "embedder.onnx"
+INDEX_FILE = MODELS_DIR / "parts.usearch"
+INDEX_META = MODELS_DIR / "parts.index.json"
+
+BACKBONES = {
+    "dinov2": "vit_small_patch14_dinov2.lvd142m",
+    "convnext": "convnext_tiny.fb_in22k",
+}
+IMG_SIZE = 224
+MEAN = (0.485, 0.456, 0.406)
+STD = (0.229, 0.224, 0.225)
+
+
+def load_manifest():
+    if not MANIFEST.exists():
+        raise SystemExit("parts.json introuvable : lance d'abord `brick.py assets`.")
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))

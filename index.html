@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BrickMarket Open Source — Catalogue Officiel & Communauté</title>
+  <style>
+    :root {
+      --bg: #0c0f16;
+      --surface: #151a24;
+      --surface-2: #1e2534;
+      --border: #2a3347;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --accent-hover: #d97706;
+      --official: #38bdf8;
+      --community: #a78bfa;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(12, 15, 22, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+    }
+    .header-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .logo { font-weight: 800; font-size: 1.15rem; letter-spacing: -0.02em; }
+    .logo span { color: var(--accent); }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    input, select, button {
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 0 11px;
+      font-size: 0.88rem;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #090d16;
+      font-weight: 700;
+      border: none;
+      cursor: pointer;
+      padding: 0 16px;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .progress-strip {
+      max-width: 1440px;
+      margin: 10px auto 0;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    progress { width: 200px; height: 7px; accent-color: var(--accent); }
+
+    .layout {
+      max-width: 1440px;
+      margin: 22px auto;
+      padding: 0 24px 48px;
+      display: grid;
+      grid-template-columns: 245px 1fr;
+      gap: 24px;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    aside {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      height: fit-content;
+      position: sticky;
+      top: 96px;
+    }
+    .aside-title {
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 6px 8px 10px;
+      font-weight: 700;
+    }
+    .cat-btn {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: transparent;
+      border: 1px solid transparent;
+      margin-bottom: 4px;
+      cursor: pointer;
+      text-align: left;
+      font-size: 0.88rem;
+    }
+    .cat-btn:hover { background: var(--surface-2); }
+    .cat-btn.active {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .cat-count {
+      font-size: 0.76rem;
+      background: var(--surface-2);
+      padding: 2px 7px;
+      border-radius: 999px;
+      color: var(--muted);
+    }
+
+    .market-top {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .pills { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill {
+      cursor: pointer;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0 14px;
+      height: 32px;
+      font-size: 0.84rem;
+    }
+    .pill.active {
+      background: var(--text);
+      color: var(--bg);
+      font-weight: 700;
+      border-color: var(--text);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .card:hover { transform: translateY(-2px); border-color: #475569; }
+    .media {
+      height: 185px;
+      background: #ffffff;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+    }
+    .media img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .kind-badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      color: #090d16;
+    }
+    .kind-official { background: var(--official); }
+    .kind-community { background: var(--community); }
+    .year-tag {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(12, 15, 22, 0.85);
+      color: #fff;
+      font-size: 0.74rem;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    .body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+    .cat-label { font-size: 0.75rem; color: var(--accent); font-weight: 600; }
+    .title { font-size: 0.96rem; font-weight: 700; line-height: 1.3; }
+    .creator { font-size: 0.8rem; color: var(--muted); }
+    .parts-meta { font-size: 0.82rem; color: #cbd5e1; font-weight: 600; }
+    .actions {
+      margin-top: auto;
+      padding-top: 10px;
+      display: flex;
+      gap: 8px;
+    }
+    .btn {
+      flex: 1;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 0.82rem;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn:hover { border-color: var(--accent); }
+
+    dialog {
+      width: min(920px, 94vw);
+      max-height: 86vh;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 0;
+    }
+    dialog::backdrop { background: rgba(0,0,0,0.75); }
+    .modal-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      background: var(--surface);
+    }
+    .modal-body { padding: 16px 20px; overflow-y: auto; max-height: calc(86vh - 70px); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { padding: 9px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+    .swatch {
+      display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+      margin-right: 6px; vertical-align: middle; border: 1px solid rgba(255,255,255,0.2);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-inner">
+      <div class="logo">Brick<span>Market</span> Open Source</div>
+      <div class="toolbar">
+        <input id="qInput" type="text" placeholder="Rechercher un set, MOC, créateur..." />
+        <select id="kindScrapeSelect" title="Type à importer">
+          <option value="all">Officiels + Communauté</option>
+          <option value="official">Officiels uniquement</option>
+          <option value="community">Communauté uniquement</option>
+        </select>
+        <input id="minYearInput" type="number" value="2023" min="1950" max="2026" style="width:92px;" title="Année min" />
+        <input id="limitInput" type="number" value="24" min="1" max="500" style="width:82px;" title="Limite" />
+        <button id="scrapeBtn" class="primary">Scraper</button>
+      </div>
+    </div>
+    <div class="progress-strip">
+      <span id="statusText">Prêt.</span>
+      <progress id="progressBar" value="0" max="100" hidden></progress>
+      <span id="totalBadge" style="margin-left:auto; color:var(--ok); font-weight:700;"></span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <div class="aside-title">Catégories</div>
+      <div id="categoryList"></div>
+    </aside>
+
+    <main>
+      <div class="market-top">
+        <div class="pills">
+          <button class="pill active" data-kind="all">Tout</button>
+          <button class="pill" data-kind="official">Officiels</button>
+          <button class="pill" data-kind="community">Communauté</button>
+        </div>
+        <select id="sortSelect">
+          <option value="year_desc">Tri : Année (récent)</option>
+          <option value="parts_desc">Tri : Nombre de pièces</option>
+          <option value="name_asc">Tri : Nom (A-Z)</option>
+        </select>
+      </div>
+      <div id="grid" class="grid"></div>
+    </main>
+  </div>
+
+  <dialog id="partsModal">
+    <div class="modal-head">
+      <div>
+        <strong id="modalTitle">Pièces</strong>
+        <div id="modalSub" style="font-size:0.82rem; color:var(--muted);"></div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <a id="modalCreatorLink" class="btn" style="padding:0 12px;" target="_blank" rel="noopener">Page créateur / source ↗</a>
+        <button id="closeModal" class="btn" style="padding:0 12px;">Fermer</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <table>
+        <thead>
+          <tr><th>Réf.</th><th>Pièce</th><th>Couleur</th><th>Quantité</th></tr>
+        </thead>
+        <tbody id="partsBody"></tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <script>
+    let allSets = [];
+    let activeCategory = "ALL";
+    let activeKind = "all";
+
+    const grid = document.getElementById("grid");
+    const catList = document.getElementById("categoryList");
+    const qInput = document.getElementById("qInput");
+    const sortSelect = document.getElementById("sortSelect");
+    const modal = document.getElementById("partsModal");
+
+    const placeholderImg = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='140'><rect width='100%' height='100%' fill='%23f1f5f9'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23475569' font-family='sans-serif' font-size='13'>Visuel non fourni</text></svg>";
+
+    function renderCategories() {
+      const counts = {};
+      for (const s of allSets) {
+        counts[s.category] = (counts[s.category] || 0) + 1;
+      }
+      const cats = Object.keys(counts).sort();
+      catList.innerHTML = "";
+
+      const makeCatBtn = (key, label, count) => {
+        const b = document.createElement("button");
+        b.className = "cat-btn" + (activeCategory === key ? " active" : "");
+        b.innerHTML = `<span>${label}</span><span class="cat-count">${count}</span>`;
+        b.onclick = () => { activeCategory = key; renderCategories(); renderGrid(); };
+        return b;
+      };
+
+      catList.appendChild(makeCatBtn("ALL", "Toutes les catégories", allSets.length));
+      for (const c of cats) {
+        catList.appendChild(makeCatBtn(c, c, counts[c]));
+      }
+    }
+
+    function renderGrid() {
+      const q = qInput.value.trim().toLowerCase();
+      let list = allSets.filter(s => {
+        if (activeCategory !== "ALL" && s.category !== activeCategory) return false;
+        if (activeKind !== "all" && s.model_kind !== activeKind) return false;
+        if (q) {
+          const hay = `${s.set_num} ${s.name} ${s.creator_name} ${s.category} ${s.theme_name}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const mode = sortSelect.value;
+      if (mode === "year_desc") list.sort((a, b) => b.year - a.year || a.set_num.localeCompare(b.set_num));
+      if (mode === "parts_desc") list.sort((a, b) => b.num_parts - a.num_parts);
+      if (mode === "name_asc") list.sort((a, b) => a.name.localeCompare(b.name));
+
+      document.getElementById("totalBadge").textContent = `${list.length} / ${allSets.length} modèle(s)`;
+      grid.innerHTML = list.map(s => {
+        const isOff = s.model_kind === "official";
+        return `
+          <article class="card">
+            <div class="media">
+              <span class="kind-badge ${isOff ? "kind-official" : "kind-community"}">${isOff ? "Officiel" : "Communauté"}</span>
+              <span class="year-tag">${s.year}</span>
+              <img src="${s.img_url || placeholderImg}" alt="${s.name}" loading="lazy" onerror="this.src='${placeholderImg}'" />
+            </div>
+            <div class="body">
+              <div class="cat-label">${s.category} · ${s.set_num}</div>
+              <div class="title">${s.name}</div>
+              <div class="creator">Par ${s.creator_name} (${s.source_name})</div>
+              <div class="parts-meta">${s.num_parts} pièces</div>
+              <div class="actions">
+                <button class="btn" onclick="openParts('${s.set_num}')">Liste pièces</button>
+                <a class="btn" href="${s.creator_url}" target="_blank" rel="noopener">Page ↗</a>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    async function openParts(setNum) {
+      const res = await fetch(`/api/sets/${encodeURIComponent(setNum)}/parts`);
+      const data = await res.json();
+      if (data.error) return;
+      document.getElementById("modalTitle").textContent = `${data.set.set_num} — ${data.set.name}`;
+      document.getElementById("modalSub").textContent =
+        `${data.set.category} · Créateur/Source : ${data.set.creator_name} (${data.set.source_name})`;
+      document.getElementById("modalCreatorLink").href = data.set.creator_url;
+      document.getElementById("partsBody").innerHTML = data.parts.map(p => `
+        <tr>
+          <td><code>${p.part_num}</code></td>
+          <td>${p.part_name} ${p.is_spare ? "<em>(rechange)</em>" : ""}</td>
+          <td><span class="swatch" style="background:#${p.color_rgb}"></span>${p.color_name}</td>
+          <td><strong>×${p.quantity}</strong></td>
+        </tr>
+      `).join("");
+      modal.showModal();
+    }
+
+    document.getElementById("closeModal").onclick = () => modal.close();
+    modal.onclick = (e) => { if (e.target === modal) modal.close(); };
+    qInput.oninput = renderGrid;
+    sortSelect.onchange = renderGrid;
+
+    document.querySelectorAll(".pill").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        activeKind = btn.dataset.kind;
+        renderGrid();
+      };
+    });
+
+    async function loadInitial() {
+      const res = await fetch("/api/sets");
+      allSets = await res.json();
+      renderCategories();
+      renderGrid();
+    }
+
+    document.getElementById("scrapeBtn").onclick = () => {
+      const scrapeBtn = document.getElementById("scrapeBtn");
+      const statusText = document.getElementById("statusText");
+      const progressBar = document.getElementById("progressBar");
+      const q = encodeURIComponent(qInput.value);
+      const minYear = encodeURIComponent(document.getElementById("minYearInput").value || 2022);
+      const limit = encodeURIComponent(document.getElementById("limitInput").value || 24);
+      const kind = encodeURIComponent(document.getElementById("kindScrapeSelect").value);
+
+      scrapeBtn.disabled = true;
+      progressBar.hidden = false;
+      progressBar.value = 0;
+
+      const es = new EventSource(`/api/scrape?q=${q}&min_year=${minYear}&limit=${limit}&kind=${kind}`);
+      es.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "status") {
+          statusText.textContent = msg.message;
+        } else if (msg.type === "set") {
+          progressBar.max = msg.progress.total;
+          progressBar.value = msg.progress.current;
+          statusText.textContent = `Import ${msg.progress.current}/${msg.progress.total} : ${msg.set.set_num}`;
+          const idx = allSets.findIndex(x => x.set_num === msg.set.set_num);
+          if (idx >= 0) allSets[idx] = msg.set;
+          else allSets.unshift(msg.set);
+          renderCategories();
+          renderGrid();
+        } else if (msg.type === "done") {
+          statusText.textContent = msg.message;
+          progressBar.hidden = true;
+          scrapeBtn.disabled = false;
+          es.close();
+        } else if (msg.type === "error") {
+          statusText.textContent = "Erreur : " + msg.message;
+          progressBar.hidden = true;
+          scrapeBtn.disabled = false;
+          es.close();
+        }
+      };
+      es.onerror = () => {
+        statusText.textContent = "Flux interrompu.";
+        progressBar.hidden = true;
+        scrapeBtn.disabled = false;
+        es.close();
+      };
+    };
+
+    loadInitial();
+  </script>
+</body>
+</html>
