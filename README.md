@@ -3,6 +3,7 @@
 Catalogue de sets de briques + scanner vidéo de pièces, 100 % local.
 
 - **Lancer l'entraînement** (Windows + GPU NVIDIA) : double-clic sur `LANCER.bat`. Coupable et relançable à tout moment.
+- **Tester sur une vraie vidéo** : double-clic sur `TESTER.bat`. Import, correction des erreurs, réentraînement automatique toutes les 5 vidéos.
 - **Catalogue web** : `python server.py`, puis http://127.0.0.1:8080
 - **Scanner vidéo** (Blender + YOLO11 + DINOv2 + ONNX) : voir [ml/README.md](ml/README.md)
 

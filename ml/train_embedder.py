@@ -83,6 +83,8 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-5)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--init", help="embedder.pt de départ (affinage)")
+    ap.add_argument("--name", default="embedder", help="nom du run (un par cycle de réentraînement)")
     a = ap.parse_args()
 
     train_items, val_items, classes = [], [], []
@@ -95,12 +97,16 @@ def main():
         held = max(1, len(imgs) // 6)
         train_items += [(p, label) for p in imgs[:-held]]
         val_items += [(p, label) for p in imgs[-held:]]
+        # Crops réels validés par l'utilisateur, répétés car bien plus rares que les rendus.
+        train_items += [(p, label) for p in sorted((C.REAL_CROPS / d.name).glob("*.jpg"))] * 4
     if len(classes) < 2:
         raise SystemExit("Pas assez de rendus. Lance d'abord `brick.py generate refs`.")
     print(f"{len(classes)} pièces, {len(train_items)} images train, {len(val_items)} val")
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     model = Normalized(create_backbone(a.backbone)).to(dev)
+    if a.init:
+        model.load_state_dict(torch.load(a.init, map_location=dev))
     head = ArcFace(model.backbone.num_features, len(classes)).to(dev)
     opt = torch.optim.AdamW([
         {"params": model.parameters(), "lr": a.lr},
@@ -115,7 +121,7 @@ def main():
     best, start = -1.0, 1
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     C.RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    point = C.RUNS_DIR / "embedder_resume.pt"
+    point = C.RUNS_DIR / f"{a.name}_resume.pt"
     signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs}
     if point.exists():
         ck = torch.load(point, map_location="cpu", weights_only=False)

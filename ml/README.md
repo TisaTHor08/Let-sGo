@@ -18,6 +18,22 @@ Pour mettre en pause, ferme la fenêtre. Pour reprendre, double-clique à nouvea
 les étapes finies sont sautées, la génération reprend à la scène/pièce en cours,
 les entraînements reprennent à la dernière epoch terminée.
 
+## Tester et améliorer
+
+Double-clic sur **`TESTER.bat`** : la page http://127.0.0.1:8081 s'ouvre.
+
+1. « Importer une vidéo » : progression et pièces trouvées s'affichent en direct.
+2. Valide ou corrige chaque pièce, encadre celles qui ont été oubliées, enregistre.
+3. Les corrections entrent tout de suite dans l'index. Toutes les 5 vidéos, le détecteur et l'encodeur
+   sont réentraînés automatiquement (coupable, ça reprend au prochain lancement).
+4. Le score est la part de pièces justes **avant correction**, sur les 5 dernières vidéos jamais vues.
+   Arrivé à 99 %, le réentraînement automatique s'arrête.
+
+Les images réelles ne servent au détecteur que si la case « Toutes les pièces sont encadrées » est cochée.
+Les modèles précédents sont gardés dans `ml/data/models-versions/`.
+
+---
+
 Le reste de cette page décrit les étapes une par une, pour qui veut les lancer à la main.
 
 ## Installation

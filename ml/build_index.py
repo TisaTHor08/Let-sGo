@@ -39,7 +39,7 @@ def main():
     dirs = [d for d in sorted(C.REFS_DIR.iterdir()) if (d / ".done").exists()]
     for n, d in enumerate(dirs, 1):
         images = []
-        for p in sorted(d.glob("*.jpg")):
+        for p in [*sorted(d.glob("*.jpg")), *sorted((C.REAL_CROPS / d.name).glob("*.jpg"))]:
             img = cv2.imdecode(np.fromfile(str(p), np.uint8), cv2.IMREAD_COLOR)
             images.append(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
         if not images:

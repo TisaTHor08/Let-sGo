@@ -36,21 +36,32 @@ def to_lab(rgb_uint8):
     return cv2.cvtColor(a, cv2.COLOR_RGB2LAB).reshape(-1, 3)
 
 
+def center_lab(crops):
+    centers = []
+    for c in crops:
+        h, w = c.shape[:2]
+        mid = c[h // 3:max(2 * h // 3, h // 3 + 1), w // 3:max(2 * w // 3, w // 3 + 1)]
+        centers.append(np.median(to_lab(mid), axis=0))
+    return np.median(centers, axis=0)
+
+
 class ColorMatcher:
     def __init__(self, colors):
         self.ids = list(colors)
         self.names = [colors[i]["name"] for i in self.ids]
         rgb = [[int(colors[i]["rgb"][k:k + 2], 16) for k in (0, 2, 4)] for i in self.ids]
         self.lab = to_lab(np.uint8(rgb))
+        # Couleurs confirmées sur de vraies vidéos : prototypes supplémentaires.
+        learned = C.REAL_DIR / "colors.json"
+        if learned.exists():
+            for cid, lab in json.loads(learned.read_text(encoding="utf-8")):
+                if str(cid) in colors:
+                    self.ids.append(str(cid))
+                    self.names.append(colors[str(cid)]["name"])
+                    self.lab = np.vstack([self.lab, np.float32(lab)])
 
     def __call__(self, crops):
-        centers = []
-        for c in crops:
-            h, w = c.shape[:2]
-            mid = c[h // 3:max(2 * h // 3, h // 3 + 1), w // 3:max(2 * w // 3, w // 3 + 1)]
-            centers.append(np.median(to_lab(mid), axis=0))
-        lab = np.median(centers, axis=0)
-        k = int(np.linalg.norm(self.lab - lab, axis=1).argmin())
+        k = int(np.linalg.norm(self.lab - center_lab(crops), axis=1).argmin())
         return int(self.ids[k]), self.names[k]
 
 
@@ -117,12 +128,20 @@ class Scanner:
                 votes[label] += sim / len(crops)
         return max(votes.items(), key=lambda kv: kv[1])
 
-    def scan(self, video, fps=6, max_frames=30, conf=0.25, min_hits=3):
+    def scan(self, video, fps=6, max_frames=30, conf=0.25, min_hits=3,
+             progress=None, save_to=None):
+        """progress(pourcent, message, pièce_ou_None). save_to : dossier où garder
+        frames, crops et boîtes pour la correction dans l'interface."""
+        report = progress or (lambda *_: None)
+        report(1, "Lecture de la vidéo", None)
         frames = sample_frames(video, fps, max_frames)
+        if not frames:
+            raise ValueError("La vidéo ne contient aucune image lisible")
         # Nouvelle instance par vidéo : l'état ByteTrack ne doit pas fuir d'un scan à l'autre.
         detector = YOLO(str(C.DETECTOR_ONNX), task="detect")
         tracks = defaultdict(list)
-        for frame in frames:
+        for i, frame in enumerate(frames):
+            report(5 + int(55 * i / len(frames)), f"Détection : image {i + 1}/{len(frames)}", None)
             r = detector.track(frame, persist=True, tracker="bytetrack.yaml",
                                conf=conf, verbose=False)[0]
             if r.boxes.id is None:
@@ -130,23 +149,42 @@ class Scanner:
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             for tid, box in zip(r.boxes.id.int().tolist(), r.boxes.xyxy.tolist()):
                 area = (box[2] - box[0]) * (box[3] - box[1])
-                tracks[tid].append((area, square_crop(rgb, box)))
-        counts, scores = Counter(), defaultdict(list)
-        for hits in tracks.values():
-            if len(hits) < min(min_hits, len(frames)):
-                continue
+                tracks[tid].append((area, square_crop(rgb, box), i, [round(v, 1) for v in box]))
+        kept = [h for h in tracks.values() if len(h) >= min(min_hits, len(frames))]
+        counts, scores, details = Counter(), defaultdict(list), []
+        for n, hits in enumerate(kept):
             hits.sort(key=lambda h: -h[0])
-            crops = [c for _, c in hits[:5] if c.size]
+            crops = [h[1] for h in hits[:5] if h[1].size]
             if not crops:
                 continue
             part, score = self.classify(crops)
-            key = (part, *self.color(crops))
-            counts[key] += 1
-            scores[key].append(score)
+            cid, cname = self.color(crops)
+            counts[part, cid, cname] += 1
+            scores[part, cid, cname].append(score)
+            item = {"id": len(details), "part": part, "color_id": cid, "color": cname,
+                    "score": round(float(score), 3), "crops": len(crops),
+                    "boxes": {str(h[2]): h[3] for h in hits}}
+            if save_to:
+                for k, crop in enumerate(crops):
+                    write_jpg(save_to / "crops" / f"{item['id']}_{k}.jpg", crop)
+            details.append(item)
+            report(60 + int(38 * (n + 1) / len(kept)), f"Reconnaissance : pièce {n + 1}/{len(kept)}", item)
+        if save_to:
+            for i, frame in enumerate(frames):
+                write_jpg(save_to / "frames" / f"{i}.jpg", frame, bgr=True)
         found = [{"part": p, "color_id": cid, "color": cname, "count": n,
                   "score": round(float(np.mean(scores[p, cid, cname])), 3)}
                  for (p, cid, cname), n in counts.most_common()]
-        return {"frames": len(frames), "parts": found, "sets": match_sets(found, self.parts)}
+        h, w = frames[0].shape[:2]
+        return {"frames": len(frames), "width": w, "height": h, "parts": found,
+                "tracks": details, "sets": match_sets(found, self.parts)}
+
+
+def write_jpg(path, image, bgr=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ok, buf = cv2.imencode(".jpg", image if bgr else cv2.cvtColor(image, cv2.COLOR_RGB2BGR),
+                           [cv2.IMWRITE_JPEG_QUALITY, 88])
+    buf.tofile(str(path))  # imwrite échoue sur les chemins non ASCII sous Windows
 
 
 def main():

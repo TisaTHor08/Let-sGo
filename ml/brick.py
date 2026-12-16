@@ -8,7 +8,8 @@
   brick.py train embedder              DINOv2-small + ArcFace -> embedder.onnx
   brick.py index                       index vectoriel usearch
   brick.py scan ma_video.mp4           pièces détectées + sets compatibles
-  brick.py serve                       API locale sur http://127.0.0.1:8081
+  brick.py serve                       page de test + API sur http://127.0.0.1:8081
+  brick.py web                         idem, avec le catalogue et le navigateur ouvert (= TESTER.bat)
 """
 import subprocess
 import sys
@@ -47,6 +48,8 @@ def main():
             script("scan.py", rest)
         case ["serve", *rest]:
             script("api.py", rest)
+        case ["web", *rest]:
+            script("api.py", ["--web", *rest])
         case _:
             print(__doc__)
             raise SystemExit(0 if argv in ([], ["-h"], ["--help"]) else 2)

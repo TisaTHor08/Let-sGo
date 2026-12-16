@@ -17,7 +17,12 @@ MANIFEST = DATA_DIR / "parts.json"
 SCENES_DIR = DATA_DIR / "scenes"
 REFS_DIR = DATA_DIR / "refs"
 RUNS_DIR = DATA_DIR / "runs"
-MODELS_DIR = DATA_DIR / "models"
+# Pendant un réentraînement, les nouveaux modèles sont écrits à part puis mis en service d'un bloc.
+MODELS_DIR = Path(os.environ.get("BRICK_MODELS") or DATA_DIR / "models").resolve()
+SCANS_DIR = DATA_DIR / "scans"
+REAL_DIR = DATA_DIR / "real"
+REAL_CROPS = REAL_DIR / "crops"
+REAL_FRAMES = REAL_DIR / "frames"
 
 DETECTOR_ONNX = MODELS_DIR / "detector.onnx"
 EMBEDDER_PT = MODELS_DIR / "embedder.pt"

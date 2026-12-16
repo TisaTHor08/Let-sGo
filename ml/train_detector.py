@@ -31,16 +31,27 @@ def main():
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--imgsz", type=int, default=768)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--name", default="detector", help="nom du run (un par cycle de réentraînement)")
+    ap.add_argument("--init", help="poids .pt de départ (affinage)")
     a = ap.parse_args()
 
     for split in ("train", "val"):
         if not any((C.SCENES_DIR / "images" / split).glob("*.jpg")):
             raise SystemExit(f"Aucune image '{split}'. Lance `brick.py generate scenes` "
                              "avec au moins 10 scènes (1 scène sur 10 part en validation).")
+    train_set = "images/train"
+    real = sorted((C.REAL_FRAMES / "images").glob("*.jpg"))
+    if real:
+        # Les images réelles corrigées sont rares : on les répète pour qu'elles pèsent ~25 %.
+        synth = sorted((C.SCENES_DIR / "images" / "train").glob("*.jpg"))
+        repeat = min(50, max(1, len(synth) // (3 * len(real))))
+        listing = C.SCENES_DIR / "train_mix.txt"
+        listing.write_text("\n".join(p.as_posix() for p in synth + real * repeat), encoding="utf-8")
+        train_set = "train_mix.txt"
     data = C.SCENES_DIR / "data.yaml"
     data.write_text(
         f"path: '{C.SCENES_DIR.as_posix().replace(chr(39), chr(39) * 2)}'\n"
-        "train: images/train\nval: images/val\nnames: [lego_part]\n",
+        f"train: {train_set}\nval: images/val\nnames: [lego_part]\n",
         encoding="utf-8",
     )
     cuda = torch.cuda.is_available()
@@ -50,7 +61,7 @@ def main():
         A.Downscale(scale_range=(0.5, 0.9), p=0.25),
         A.RandomBrightnessContrast(p=0.4),
     ]
-    weights = C.RUNS_DIR / "detector" / "weights"
+    weights = C.RUNS_DIR / a.name / "weights"
     point, trained = weights / "resume.pt", weights / "trained"
     if not trained.exists():
         device = 0 if cuda else "cpu"
@@ -62,12 +73,12 @@ def main():
                         augmentations=augmentations)
         elif not point.exists() or torch.load(
                 point, map_location="cpu", weights_only=False).get("epoch", -1) < a.epochs - 1:
-            model = YOLO(str(C.WEIGHTS_DIR / f"{a.model}.pt"))
+            model = YOLO(a.init or str(C.WEIGHTS_DIR / f"{a.model}.pt"))
             model.add_callback("on_model_save", keep_resume_point)
             model.train(
                 data=str(data), epochs=a.epochs, batch=a.batch, imgsz=a.imgsz,
                 device=device, amp=cuda, workers=a.workers,
-                project=str(C.RUNS_DIR), name="detector", exist_ok=True,
+                project=str(C.RUNS_DIR), name=a.name, exist_ok=True,
                 degrees=10, flipud=0.5, augmentations=augmentations,
             )
         trained.touch()
@@ -77,6 +88,7 @@ def main():
     onnx = YOLO(str(best)).export(format="onnx", imgsz=a.imgsz)
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     shutil.copy2(onnx, C.DETECTOR_ONNX)
+    shutil.copy2(best, C.MODELS_DIR / "detector.pt")  # point de départ du prochain affinage
     print(f"Détecteur exporté : {C.DETECTOR_ONNX}")
 
 
