@@ -8,6 +8,7 @@ import torch
 from ultralytics import YOLO
 
 import common as C
+import hardware
 
 
 def keep_resume_point(trainer):
@@ -28,9 +29,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", default="yolo11s", choices=["yolo11n", "yolo11s"])
     ap.add_argument("--epochs", type=int, default=80)
-    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--batch", type=float, default=0, help="0 = remplit 80 %% de la mémoire vidéo")
     ap.add_argument("--imgsz", type=int, default=768)
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=hardware.workers())
     ap.add_argument("--name", default="detector", help="nom du run (un par cycle de réentraînement)")
     ap.add_argument("--init", help="poids .pt de départ (affinage)")
     a = ap.parse_args()
@@ -55,6 +56,8 @@ def main():
         encoding="utf-8",
     )
     cuda = torch.cuda.is_available()
+    # Ultralytics mesure lui-même la mémoire et remplit la carte (et réduit le lot s'il déborde).
+    batch = int(a.batch) if a.batch >= 1 else (a.batch or (0.8 if cuda else 16))
     augmentations = [
         A.MotionBlur(blur_limit=(3, 9), p=0.3),
         A.ImageCompression(quality_range=(35, 85), p=0.4),
@@ -76,7 +79,7 @@ def main():
             model = YOLO(a.init or str(C.WEIGHTS_DIR / f"{a.model}.pt"))
             model.add_callback("on_model_save", keep_resume_point)
             model.train(
-                data=str(data), epochs=a.epochs, batch=a.batch, imgsz=a.imgsz,
+                data=str(data), epochs=a.epochs, batch=batch, imgsz=a.imgsz,
                 device=device, amp=cuda, workers=a.workers,
                 project=str(C.RUNS_DIR), name=a.name, exist_ok=True,
                 degrees=10, flipud=0.5, augmentations=augmentations,

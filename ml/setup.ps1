@@ -18,8 +18,12 @@ if (-not (Test-Path $py)) {
 Invoke-Step $py @("-m", "pip", "install", "--upgrade", "pip")
 
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-    Write-Host "==> GPU NVIDIA detecte : PyTorch CUDA 12.6 + onnxruntime-gpu"
-    $index = "https://download.pytorch.org/whl/cu126"
+    # Cartes recentes (dont RTX 50) : CUDA 12.8. Anciennes (GTX 10xx) : CUDA 12.6.
+    $cap = (& nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$null | Select-Object -First 1)
+    $cuda = "cu128"
+    if ($cap -match '^\s*[1-6]\.') { $cuda = "cu126" }
+    Write-Host "==> GPU NVIDIA detecte : PyTorch $cuda + onnxruntime-gpu"
+    $index = "https://download.pytorch.org/whl/$cuda"
     $ort = "onnxruntime-gpu>=1.21,<1.27"
 } else {
     Write-Host "==> Pas de GPU NVIDIA : PyTorch CPU + onnxruntime"

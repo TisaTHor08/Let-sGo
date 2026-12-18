@@ -60,8 +60,16 @@ class ColorMatcher:
                     self.names.append(colors[str(cid)]["name"])
                     self.lab = np.vstack([self.lab, np.float32(lab)])
 
-    def __call__(self, crops):
-        k = int(np.linalg.norm(self.lab - center_lab(crops), axis=1).argmin())
+    def __call__(self, crops, usage=None):
+        """usage : {couleur: fréquence} de la pièce reconnue. On ne choisit que parmi les
+        couleurs dans lesquelles elle existe vraiment (hors raretés < 0,5 %)."""
+        distance = np.linalg.norm(self.lab - center_lab(crops), axis=1)
+        if usage:
+            total = sum(usage.values())
+            allowed = np.array([usage.get(i, 0) >= 0.005 * total for i in self.ids])
+            if allowed.any():
+                distance = np.where(allowed, distance, np.inf)
+        k = int(distance.argmin())
         return int(self.ids[k]), self.names[k]
 
 
@@ -76,11 +84,11 @@ def square_crop(img, box, pad=0.15):
 
 
 def match_sets(found, parts, top=10):
+    # Toutes les références d'une même forme comptent comme une seule pièce.
+    group = {num: part for part, v in parts.items() for num in v["rebrickable"]}
     have = Counter()
     for item in found:
-        nums = parts.get(item["part"], {}).get("rebrickable", [item["part"]])
-        for num in nums:
-            have[num] += item["count"]
+        have[item["part"]] += item["count"]
     if not have:
         return []
     db = sqlite3.connect(f"{C.CATALOG_DB.as_uri()}?mode=ro", uri=True)
@@ -89,7 +97,7 @@ def match_sets(found, parts, top=10):
         "SELECT set_num, part_num, SUM(quantity) FROM set_parts"
         " WHERE is_spare = 0 GROUP BY set_num, part_num"
     ):
-        need[set_num][part_num] += q
+        need[set_num][group.get(part_num, part_num)] += q
     names = dict(db.execute("SELECT set_num, name FROM sets"))
     db.close()
     out = []
@@ -134,7 +142,8 @@ class Scanner:
         frames, crops et boîtes pour la correction dans l'interface."""
         report = progress or (lambda *_: None)
         report(1, "Lecture de la vidéo", None)
-        frames = sample_frames(video, fps, max_frames)
+        # `video` : un fichier, ou directement une liste d'images BGR (examen synthétique).
+        frames = video if isinstance(video, list) else sample_frames(video, fps, max_frames)
         if not frames:
             raise ValueError("La vidéo ne contient aucune image lisible")
         # Nouvelle instance par vidéo : l'état ByteTrack ne doit pas fuir d'un scan à l'autre.
@@ -158,7 +167,7 @@ class Scanner:
             if not crops:
                 continue
             part, score = self.classify(crops)
-            cid, cname = self.color(crops)
+            cid, cname = self.color(crops, self.parts.get(part, {}).get("colors"))
             counts[part, cid, cname] += 1
             scores[part, cid, cname].append(score)
             item = {"id": len(details), "part": part, "color_id": cid, "color": cname,

@@ -8,9 +8,12 @@ scenes : pièces lâchées sur une table, caméra en courbe de Bézier,
 refs   : vues multi-angles de chaque pièce seule, pour l'encodeur et l'index.
 """
 import argparse
+import json
 import math
 import random
+import re
 import sys
+import time
 from pathlib import Path
 
 import bpy
@@ -81,18 +84,26 @@ def to_linear(c):
 
 
 class Materials:
-    def __init__(self, palette):
-        self.palette, self.cache = palette, {}
+    """Un code entier est une couleur LDraw (détail fixe d'une pièce) ;
+    ("rb", id) est la couleur Rebrickable choisie pour le corps de la pièce."""
+
+    def __init__(self, palette, body_colors):
+        self.palette, self.body_colors, self.cache = palette, body_colors, {}
 
     def get(self, code):
         if code in self.cache:
             return self.cache[code]
-        if code >= 0x2000000:  # couleur directe 0x2RRGGBB
+        if isinstance(code, tuple):
+            c = self.body_colors.get(code[1], {"name": "", "rgb": "808080", "trans": False})
+            srgb = [int(c["rgb"][k:k + 2], 16) / 255 for k in (0, 2, 4)]
+            alpha = 0.5 if c["trans"] else 1.0
+            metal = any(w in c["name"] for w in ("Chrome", "Metallic", "Pearl", "Flat Silver"))
+        elif code >= 0x2000000:  # couleur directe 0x2RRGGBB
             srgb = [((code >> s) & 255) / 255 for s in (16, 8, 0)]
             alpha, metal = 1.0, False
         else:
             srgb, alpha, metal = self.palette.get(code, ([0.5] * 3, 1.0, False))
-        m = bpy.data.materials.new(f"ldraw_{code}")
+        m = bpy.data.materials.new(f"color_{code}")
         m.use_nodes = True
         b = m.node_tree.nodes["Principled BSDF"]
         b.inputs["Base Color"].default_value = (*map(to_linear, srgb), 1)
@@ -141,6 +152,10 @@ def build_mesh(lib, mats, part, color):
     mesh.set_sharp_from_angle(angle=math.radians(35))
     obj = bpy.data.objects.new(part, mesh)
     obj["size"] = (hi - lo).length
+    obj["center"] = list(center)  # centre du maillage vu depuis l'origine LDraw
+    obj["half"] = list((hi - lo) / 2)
+    obj["height"] = -lo.z         # de l'origine (dessus de la pièce) au bas
+    obj["color_id"] = color[1]
     bpy.context.collection.objects.link(obj)
     return obj
 
@@ -254,7 +269,7 @@ def add_table(rng):
     return table
 
 
-def drop_parts(objects, table, rng):
+def drop_parts(objects, table, rng, radius=9):
     s = bpy.context.scene
     bpy.ops.rigidbody.world_add()
     rw = s.rigidbody_world
@@ -271,10 +286,15 @@ def drop_parts(objects, table, rng):
     table.rigid_body.type = "PASSIVE"
     table.rigid_body.collision_shape = "MESH"
     table.rigid_body.friction = 0.8
-    for i, obj in enumerate(objects):
-        a, d = rng.uniform(0, 2 * math.pi), 9 * math.sqrt(rng.random())
-        obj.location = (d * math.cos(a), d * math.sin(a), 3 + i * 1.3 + obj["size"] / 2)
-        obj.rotation_euler = [rng.uniform(0, 2 * math.pi) for _ in range(3)]
+    height = 3
+    for obj in objects:
+        a, d = rng.uniform(0, 2 * math.pi), radius * math.sqrt(rng.random())
+        height += 1.3
+        obj.location = (d * math.cos(a), d * math.sin(a), height + obj["size"] / 2)
+        if obj.get("assembly"):  # posé à plat : un assemblage en vrac basculerait toujours pareil
+            obj.rotation_euler = (rng.choice([0, 0, math.pi / 2]), 0, rng.uniform(0, 2 * math.pi))
+        else:
+            obj.rotation_euler = [rng.uniform(0, 2 * math.pi) for _ in range(3)]
         rb = obj.rigid_body
         rb.collision_shape = "CONVEX_HULL"
         rb.friction = 0.7
@@ -291,12 +311,70 @@ def drop_parts(objects, table, rng):
     kept = []
     for obj, m in zip(objects, final):
         if m.translation.z < -2 or m.translation.xy.length > 45:  # tombée ou éjectée
-            bpy.data.objects.remove(obj)
+            kept.append((obj, None))
         else:
             obj.matrix_world = Matrix(m)
-            kept.append(obj)
+            kept.append((obj, obj.matrix_world.copy()))
     bpy.context.view_layer.update()
     return kept
+
+
+STACKABLE = re.compile(r"^(Brick|Plate|Tile) +(\d+) x +(\d+)( with Groove)?$")
+
+
+def build_assembly(lib, mats, parts, names, rng):
+    """2 à 3 briques/plaques clipsées tenon sur tenon (grille de 20 LDU)."""
+    stud = 20 * LDU
+    members, origin, below = [], Vector((0, 0, 0)), None
+    for level in range(rng.randint(2, 3)):
+        part = rng.choice(names)
+        obj = build_mesh(lib, mats, parts[part]["ldraw"], pick_color(rng, parts, part))
+        if obj is None:
+            continue
+        turn = rng.randrange(4) * math.pi / 2 if level else 0
+        half = Vector(obj["half"])
+        hx, hy = (half.y, half.x) if round(turn / (math.pi / 2)) % 2 else (half.x, half.y)
+        if below:
+            bx, by = below
+            # bord gauche de la pièce posée aligné sur un tenon de celle du dessous
+            kx = rng.randint(-(round(2 * hx / stud) - 1), round(2 * bx / stud) - 1)
+            ky = rng.randint(-(round(2 * hy / stud) - 1), round(2 * by / stud) - 1)
+            origin = origin + Vector((-bx + hx + kx * stud, -by + hy + ky * stud, obj["height"]))
+        rot = Matrix.Rotation(turn, 4, "Z")
+        local = Matrix.Translation(origin + rot @ Vector(obj["center"])) @ rot
+        obj["part"] = part
+        members.append((obj, local))
+        below = (hx, hy)
+        if parts[part]["name"].startswith("Tile"):
+            break  # rien ne se clipse sur une tuile lisse
+    return members
+
+
+def make_bodies(assemblies):
+    """Un proxy invisible par assemblage : la physique le traite comme un seul solide."""
+    bodies = []
+    for members in assemblies:
+        verts = [local @ v.co for obj, local in members for v in obj.data.vertices]
+        lo = Vector(map(min, zip(*verts)))
+        hi = Vector(map(max, zip(*verts)))
+        center = (lo + hi) / 2
+        mesh = bpy.data.meshes.new("proxy")
+        mesh.from_pydata([v - center for v in verts], [], [])
+        proxy = bpy.data.objects.new("proxy", mesh)
+        bpy.context.collection.objects.link(proxy)
+        # une face est requise pour que Bullet accepte l'objet
+        import bmesh
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bmesh.ops.convex_hull(bm, input=bm.verts)
+        bm.to_mesh(mesh)
+        bm.free()
+        proxy["size"] = (hi - lo).length
+        proxy["assembly"] = True
+        for obj, _ in members:
+            obj.hide_viewport = True
+        bodies.append((proxy, [(obj, Matrix.Translation(-center) @ local) for obj, local in members]))
+    return bodies
 
 
 def bezier(p, t):
@@ -315,18 +393,17 @@ def camera_path(rng):
     return pts
 
 
-def yolo_labels(cam, objects, rng, min_visible):
+def ground_truth(cam, objects, rng, min_visible):
+    """[(objet, x0, y0, x1, y1)] normalisés pour les pièces réellement visibles."""
     s = bpy.context.scene
     bpy.context.view_layer.update()
     deps = bpy.context.evaluated_depsgraph_get()
     origin = cam.matrix_world.translation
-    lines = []
+    found = []
     for obj in objects:
         mw = obj.matrix_world
         polys = obj.data.polygons
-        normal_m = mw.to_3x3()
-        front = [p for p in polys if (normal_m @ p.normal).dot(origin - mw @ p.center) != 0]
-        sample = front if len(front) <= 240 else rng.sample(front, 240)
+        sample = list(polys) if len(polys) <= 240 else rng.sample(list(polys), 240)
         visible = 0
         for p in sample:
             target = mw @ p.center
@@ -349,16 +426,23 @@ def yolo_labels(cam, objects, rng, min_visible):
         w, h = cx1 - cx0, cy1 - cy0
         if w <= 0.006 or h <= 0.006 or w * h < 0.3 * (x1 - x0) * (y1 - y0):
             continue
-        lines.append(f"0 {cx0 + w / 2:.6f} {cy0 + h / 2:.6f} {w:.6f} {h:.6f}")
-    return lines
+        found.append((obj, cx0, cy0, cx1, cy1))
+    return found
 
 
-def pick_color(rng, part):
-    colors = part["colors"]
+TRANSPARENT = ["47", "36", "43", "46", "34", "41", "42", "57"]  # ids Rebrickable « Trans- »
+
+
+def pick_color(rng, parts, part, trans_share=0.12):
+    colors = parts[part]["colors"]
+    if rng.random() < trans_share:
+        own = [c for c in colors if c in TRANSPARENT]
+        return ("rb", rng.choice(own or TRANSPARENT[:5]))
     if not colors:
-        return 7
+        return ("rb", "71")
     codes = list(colors)
-    return int(rng.choices(codes, weights=[colors[c] for c in codes])[0])
+    # Racine carrée : les couleurs rares restent représentées.
+    return ("rb", rng.choices(codes, weights=[colors[c] ** 0.5 for c in codes])[0])
 
 
 def too_many_crashes(marker):
@@ -368,58 +452,104 @@ def too_many_crashes(marker):
     return n >= 2
 
 
-def run_scenes(a, lib, mats_palette, parts):
+def run_scenes(a, lib, palette, body_colors, parts):
     names = list(parts)
-    for idx in range(a.start, a.start + a.count):
+    weights = [max(parts[n]["quantity"], 1) ** 0.5 for n in names]
+    stackable = [n for n in names if STACKABLE.match(parts[n]["name"])
+                 and max(int(x) for x in STACKABLE.match(parts[n]["name"]).group(2, 3)) <= 6]
+    root = Path(a.root) if a.root else C.SCENES_DIR
+    trans = 0.3 if a.hard else 0.12
+    index, count = a.shard
+    for idx in range(a.start + index, a.start + a.count, count):
         # Découpage train/val par scène : deux frames d'une même vidéo
         # ne doivent jamais se retrouver de part et d'autre.
-        split = "val" if idx % 10 == 9 else "train"
-        img_dir = C.SCENES_DIR / "images" / split
-        lbl_dir = C.SCENES_DIR / "labels" / split
-        done = C.SCENES_DIR / "done" / f"{idx:06d}"
+        split = "val" if idx % 10 == 9 and not a.root else "train"
+        img_dir = root / "images" / split
+        lbl_dir = root / "labels" / split
+        meta_dir = root / "meta" / split
+        done = root / "done" / f"{idx:06d}"
         if done.exists():
             continue
-        for d in (img_dir, lbl_dir, done.parent):
+        for d in (img_dir, lbl_dir, meta_dir, done.parent):
             d.mkdir(parents=True, exist_ok=True)
         if too_many_crashes(done.with_suffix(".try")):
             print(f"[scene {idx}] ignorée après 2 plantages", flush=True)
-            for f in [*img_dir.glob(f"s{idx:06d}_f*.jpg"), *lbl_dir.glob(f"s{idx:06d}_f*.txt")]:
+            for f in [*img_dir.glob(f"s{idx:06d}_f*"), *lbl_dir.glob(f"s{idx:06d}_f*"),
+                      *meta_dir.glob(f"s{idx:06d}_f*")]:
                 f.unlink()
             done.touch()
             continue
         rng = random.Random(a.seed * 1_000_003 + idx)
         reset_scene()
-        mats = Materials(mats_palette)
+        mats = Materials(palette, body_colors)
         table = add_table(rng)
-        objects = []
+        assemblies = []
+        if stackable:
+            for _ in range(rng.randint(4, 6) if a.hard else rng.choice([0, 1, 1, 2, 3])):
+                members = build_assembly(lib, mats, parts, stackable, rng)
+                if members:
+                    assemblies.append(members)
+        singles = []
         for _ in range(rng.randint(a.min_objects, a.max_objects)):
-            part = rng.choice(names)
-            obj = build_mesh(lib, mats, part, pick_color(rng, parts[part]))
+            part = rng.choices(names, weights=weights)[0]
+            color = pick_color(rng, parts, part, trans)
+            obj = build_mesh(lib, mats, parts[part]["ldraw"], color)
             if obj is None:
                 continue
             if obj["size"] > 22:  # plaques de base etc. : écraseraient la scène
                 bpy.data.objects.remove(obj)
                 continue
-            objects.append(obj)
-        objects = drop_parts(objects, table, rng)
+            obj["part"] = part
+            singles.append(obj)
+        bodies = make_bodies(assemblies)
+        items = [b for b, _ in bodies] + singles
+        rng.shuffle(items)
+        placed = dict(drop_parts(items, table, rng, radius=7 if a.hard else 9))
+        objects = []
+        for obj in singles:
+            if placed[obj] is None:
+                bpy.data.objects.remove(obj)
+            else:
+                objects.append(obj)
+        for proxy, members in bodies:
+            matrix = placed[proxy]
+            for obj, local in members:
+                if matrix is None:
+                    bpy.data.objects.remove(obj)
+                else:
+                    obj.hide_viewport = False
+                    obj.matrix_world = matrix @ local
+                    objects.append(obj)
+            bpy.data.objects.remove(proxy)
         cam = add_camera_and_lights(rng)
         path = camera_path(rng)
         for f in range(a.frames):
             cam.location = bezier(path, f / max(a.frames - 1, 1))
             aim(cam, Vector((0, 0, 1)))
-            labels = yolo_labels(cam, objects, rng, a.min_visible)
+            truth = ground_truth(cam, objects, rng, a.min_visible)
             stem = f"s{idx:06d}_f{f:02d}"
             bpy.context.scene.render.filepath = str(img_dir / f"{stem}.jpg")
             bpy.ops.render.render(write_still=True)
-            (lbl_dir / f"{stem}.txt").write_text("\n".join(labels), encoding="utf-8")
+            (lbl_dir / f"{stem}.txt").write_text("\n".join(
+                f"0 {(x0 + x1) / 2:.6f} {(y0 + y1) / 2:.6f} {x1 - x0:.6f} {y1 - y0:.6f}"
+                for _, x0, y0, x1, y1 in truth), encoding="utf-8")
+            (meta_dir / f"{stem}.json").write_text(json.dumps([
+                [objects.index(o), o["part"], o["color_id"],
+                 round(x0, 5), round(y0, 5), round(x1, 5), round(y1, 5)]
+                for o, x0, y0, x1, y1 in truth]), encoding="utf-8")
         done.touch()
-        print(f"[scene {idx}] {len(objects)} pièces, {a.frames} frames ({split})", flush=True)
+        print(f"[scene {idx}] {len(objects)} pièces dont {len(assemblies)} assemblage(s), "
+              f"{a.frames} frames ({split})", flush=True)
 
 
-def run_refs(a, lib, mats_palette, parts):
-    names = list(parts)[: a.max_parts or None]
+def run_refs(a, lib, palette, body_colors, parts):
+    names = list(parts)
+    index, count = a.shard
+    started, rendered = time.time(), 0
     for n, part in enumerate(names, 1):
-        out = C.REFS_DIR / part.replace("/", "_")
+        if (n - 1) % count != index:
+            continue
+        out = C.REFS_DIR / part
         done = out / ".done"
         if done.exists():
             continue
@@ -429,9 +559,11 @@ def run_refs(a, lib, mats_palette, parts):
             continue
         rng = random.Random(f"{a.seed}:{part}")
         reset_scene()
-        mats = Materials(mats_palette)
+        mats = Materials(palette, body_colors)
         add_table(rng)
-        obj = build_mesh(lib, mats, part, pick_color(rng, parts[part]))
+        if rendered % 200 == 199:
+            lib.cache.clear()  # sinon des milliers de pièces saturent la RAM
+        obj = build_mesh(lib, mats, parts[part]["ldraw"], pick_color(rng, parts, part, 0))
         if obj is None:
             continue
         cam = add_camera_and_lights(rng)
@@ -439,7 +571,7 @@ def run_refs(a, lib, mats_palette, parts):
         size = max(obj["size"], 1.0)
         for v in range(a.views):
             mesh = obj.data
-            color = mats.get(pick_color(rng, parts[part]))
+            color = mats.get(pick_color(rng, parts, part, 1.0 if v % 6 == 5 else 0))
             if len(mesh.materials):
                 mesh.materials[0] = color
             obj.rotation_euler = [rng.uniform(0, 2 * math.pi) for _ in range(3)]
@@ -455,7 +587,9 @@ def run_refs(a, lib, mats_palette, parts):
             bpy.context.scene.render.filepath = str(out / f"{v:03d}.jpg")
             bpy.ops.render.render(write_still=True)
         done.touch()
-        print(f"[ref {n}/{len(names)}] {part}", flush=True)
+        rendered += 1
+        left = (time.time() - started) / rendered * (len(names) - n) / count / 3600
+        print(f"[ref {n}/{len(names)}] {part}  (reste environ {left:.1f} h)", flush=True)
 
 
 def main():
@@ -475,18 +609,23 @@ def main():
     ap.add_argument("--samples", type=int, default=20)
     ap.add_argument("--device", choices=["auto", "gpu", "cpu"], default="auto")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--root", help="dossier de sortie des scènes (examen, scène difficile)")
+    ap.add_argument("--hard", action="store_true", help="scène chargée, translucides, assemblages")
+    ap.add_argument("--shard", default="0/1", help="i/n : part du travail de ce processus")
     a = ap.parse_args(argv)
+    a.shard = tuple(map(int, a.shard.split("/")))
     refs = a.mode == "refs"
     a.width = a.width or (256 if refs else 768)
     a.height = a.height or (256 if refs else 432)
 
-    parts = C.load_manifest()["parts"]
+    manifest = C.load_manifest()
+    parts = {k: v for k, v in manifest["parts"].items() if v.get("ldraw")}
     if a.max_parts:
         parts = dict(list(parts.items())[: a.max_parts])
     lib = LDrawLibrary(C.LDRAW_DIR)
     palette = load_palette(C.LDRAW_DIR)
     setup_render(a.width, a.height, a.samples, a.device)
-    (run_refs if refs else run_scenes)(a, lib, palette, parts)
+    (run_refs if refs else run_scenes)(a, lib, palette, manifest["colors"], parts)
 
 
 if __name__ == "__main__":

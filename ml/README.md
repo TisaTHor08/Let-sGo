@@ -18,6 +18,51 @@ Pour mettre en pause, ferme la fenêtre. Pour reprendre, double-clique à nouvea
 les étapes finies sont sautées, la génération reprend à la scène/pièce en cours,
 les entraînements reprennent à la dernière epoch terminée.
 
+## L'entraînement automatique
+
+Après l'entraînement initial, `LANCER.bat` enchaîne des **tours d'amélioration** tant que l'examen est sous l'objectif (80 %) :
+nouvelles scènes, repérage des erreurs (la vérité des scènes synthétiques est connue), réentraînement, nouvel examen.
+
+- **Examen** : 30 scènes jamais utilisées pour apprendre. Score = pièces trouvées *et* bien identifiées / pièces présentes.
+- **`PROGRESSION.mp4`** (à la racine) : une scène difficile filmée, chaque image est un moment de l'apprentissage.
+  Vert = juste, rouge = mauvaise pièce, gris = non détectée. Mise à jour après chaque epoch.
+- Les scènes contiennent des pièces translucides et des briques clipsées entre elles.
+
+```
+LANCER.bat --objectif 90     viser plus haut
+LANCER.bat --pieces 500      se limiter aux 500 pièces les plus utiles (objectif atteint bien plus vite)
+LANCER.bat --jobs 2          moins de Blender en parallèle (si la mémoire sature)
+```
+
+Il n'y a pas d'arrêt automatique avant l'objectif : ferme la fenêtre pour mettre en pause.
+80 % sur des images de synthèse ne garantit pas 80 % sur tes vidéos : pour ça, voir ci-dessous.
+
+## Utilisation du matériel
+
+Détecté à chaque lancement, à partir de la mémoire vidéo libre :
+
+| Étape | Réglage automatique |
+| --- | --- |
+| Rendu Blender | plusieurs processus (2,5 Go de vidéo, 5 Go de RAM et 3 fils chacun), répartis sur toutes les cartes |
+| Détecteur | lot ajusté pour remplir 80 % de la mémoire vidéo (une seule carte) |
+| Reconnaissance | lot proportionnel à la mémoire, toutes les cartes ; divisé par deux en cas de débordement |
+| Index et correction d'erreurs | gros lots, lectures en parallèle |
+
+L'entraînement demande une carte NVIDIA.
+
+## Partager le modèle entraîné
+
+Les modèles sont publiés dans la [Release `modeles`](https://github.com/TisaTHor08/Let-sGo/releases/tag/modeles)
+(trop gros pour l'historique git).
+
+- **Propriétaire du dépôt** : double-clic une fois sur `PUBLIER.bat` (connexion GitHub). Ensuite `LANCER.bat`
+  publie automatiquement après chaque tour qui améliore le score.
+- **Tout le monde** : sur une installation neuve, `LANCER.bat` télécharge le modèle publié au lieu de l'entraîner.
+  `LANCER.bat --continuer` l'améliore, `LANCER.bat --depuis-zero` l'ignore.
+
+Jamais envoyés : tes vidéos, tes photos, les images de tes corrections. L'index publié contient en revanche les
+vecteurs numériques calculés à partir des pièces que tu as corrigées.
+
 ## Tester et améliorer
 
 Double-clic sur **`TESTER.bat`** : la page http://127.0.0.1:8081 s'ouvre.
@@ -89,6 +134,17 @@ et les données se mélangeront aux suivantes : supprimer ensuite `data\scenes`,
 & $py ml\brick.py train embedder --epochs 1 --batch 8 --workers 0
 & $py ml\brick.py index
 ```
+
+## Quelles pièces sont reconnues ?
+
+Toute pièce Rebrickable **non imprimée présente dans au moins 2 sets**, plus tout ce que contient `catalog.db`.
+Sont exclus : autocollants, livrets/porte-clés et décors en carton.
+Les références de même forme (variantes de moule, assemblages de couleurs différentes) partagent une entrée.
+Les références sans modèle 3D LDraw restent sélectionnables dans la page de correction et s'apprennent
+à partir de tes vidéos.
+
+Pour mettre à jour une ancienne installation : remplace les fichiers, relance `LANCER.bat`.
+La liste est reconstruite et seules les étapes concernées sont refaites.
 
 ## Réglages utiles
 

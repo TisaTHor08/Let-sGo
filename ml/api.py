@@ -5,7 +5,6 @@ import hashlib
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -108,10 +107,15 @@ def retrain_worker():
 
 def launch_retrain():
     if training["running"]:
-        return
+        return False
+    if not retrain.possible():
+        training["error"] = ("Modèle téléchargé : tes corrections sont enregistrées et déjà utilisées, mais "
+                             "pour réentraîner lance d'abord LANCER.bat --continuer")
+        return False
     retrain.start()
     training.update(running=True, percent=0, message="Démarrage", error=None)
     threading.Thread(target=retrain_worker, daemon=True).start()
+    return True
 
 
 def scan_dir(scan_id):
@@ -134,11 +138,7 @@ def status():
 @app.get("/api/catalog")
 def catalog():
     manifest = C.load_manifest()
-    with sqlite3.connect(f"{C.CATALOG_DB.as_uri()}?mode=ro", uri=True) as db:
-        names = dict(db.execute("SELECT part_num, MAX(part_name) FROM set_parts GROUP BY part_num"))
-    db.close()
-    parts = [{"id": k, "name": next((names[n] for n in v["rebrickable"] if n in names), k)}
-             for k, v in manifest["parts"].items()]
+    parts = [{"id": k, "name": v["name"]} for k, v in manifest["parts"].items()]
     return {"parts": parts, "colors": manifest["colors"]}
 
 
@@ -201,8 +201,7 @@ def corrections(scan_id: str, body: dict = Body(...)):
             raise HTTPException(400, str(e)) from e
     s = learn.summary()
     if s["pending"] >= learn.BATCH and not s["reached"]:
-        launch_retrain()
-        outcome["retraining"] = True
+        outcome["retraining"] = launch_retrain()
     return outcome
 
 

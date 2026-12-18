@@ -30,6 +30,16 @@ EMBEDDER_ONNX = MODELS_DIR / "embedder.onnx"
 INDEX_FILE = MODELS_DIR / "parts.usearch"
 INDEX_META = MODELS_DIR / "parts.index.json"
 
+MANIFEST_VERSION = 2
+GEN_VERSION = 2  # à augmenter quand le contenu des scènes change : elles sont alors régénérées
+
+BENCH_DIR = DATA_DIR / "bench"        # examen : jamais utilisé pour apprendre
+HARD_DIR = DATA_DIR / "hard"          # la scène difficile filmée dans la vidéo de progression
+SYNTH_CROPS = DATA_DIR / "synth"      # pièces découpées dans les scènes d'entraînement
+SYNTH_VAL = DATA_DIR / "synth-val"
+PROGRESS_DIR = DATA_DIR / "progress"
+MISTAKES = DATA_DIR / "mistakes.json"
+
 BACKBONES = {
     "dinov2": "vit_small_patch14_dinov2.lvd142m",
     "convnext": "convnext_tiny.fb_in22k",
@@ -43,3 +53,15 @@ def load_manifest():
     if not MANIFEST.exists():
         raise SystemExit("parts.json introuvable : lance d'abord `brick.py assets`.")
     return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+def part_images():
+    """(id, rendus seuls, découpes de scènes, photos réelles) pour chaque pièce de la liste.
+    Les dossiers d'anciennes listes sont ignorés."""
+    for part in sorted(load_manifest()["parts"]):
+        folder = REFS_DIR / part
+        renders = sorted(folder.glob("*.jpg")) if (folder / ".done").exists() else []
+        synth = sorted((SYNTH_CROPS / part).glob("*.jpg"))
+        real = sorted((REAL_CROPS / part).glob("*.jpg"))
+        if renders or real:
+            yield part, renders, synth, real

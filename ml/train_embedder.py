@@ -1,8 +1,11 @@
 """Étage B : entraîne l'encodeur de pièces (ArcFace) sur les rendus `refs`,
 puis l'exporte en ONNX."""
 import argparse
+import gc
+import json
 import math
 import os
+import random
 
 os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
 
@@ -14,6 +17,8 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
 import common as C
+import hardware
+from progress import Recorder, write_video
 
 os.environ.setdefault("HF_HOME", str(C.WEIGHTS_DIR / "hf"))
 import timm  # noqa: E402
@@ -80,43 +85,85 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--backbone", default="dinov2", choices=list(C.BACKBONES))
     ap.add_argument("--epochs", type=int, default=30)
-    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--batch", type=int, default=0, help="0 = selon la mémoire vidéo")
     ap.add_argument("--lr", type=float, default=3e-5)
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=hardware.workers())
     ap.add_argument("--init", help="embedder.pt de départ (affinage)")
     ap.add_argument("--name", default="embedder", help="nom du run (un par cycle de réentraînement)")
+    ap.add_argument("--views", type=int, default=0, help="rendus par pièce (0 = tous)")
+    ap.add_argument("--snapshots", type=int, default=0, help="images de la vidéo de progression par epoch")
     a = ap.parse_args()
 
+    cards = hardware.gpus() if torch.cuda.is_available() else []
+    batch = a.batch or hardware.embed_batch(cards)
+    while True:
+        try:
+            return train(a, batch)
+        except torch.cuda.OutOfMemoryError:
+            if batch <= 8:
+                raise
+        # hors du `except` : la trace ne retient plus les tenseurs, la mémoire se libère
+        batch //= 2
+        gc.collect()
+        torch.cuda.empty_cache()
+        print(f"Mémoire vidéo insuffisante : nouveau lot de {batch}", flush=True)
+
+
+def train(a, batch):
     train_items, val_items, classes = [], [], []
-    for d in sorted(C.REFS_DIR.iterdir()) if C.REFS_DIR.exists() else []:
-        imgs = sorted(d.glob("*.jpg"))
-        if not (d / ".done").exists() or len(imgs) < 2:
-            continue
+    pick = random.Random(0)
+    wrong = set(json.loads(C.MISTAKES.read_text(encoding="utf-8"))) if C.MISTAKES.exists() else set()
+    for part, renders, synth, real in C.part_images():
         label = len(classes)
-        classes.append(d.name)
-        held = max(1, len(imgs) // 6)
-        train_items += [(p, label) for p in imgs[:-held]]
-        val_items += [(p, label) for p in imgs[-held:]]
-        # Crops réels validés par l'utilisateur, répétés car bien plus rares que les rendus.
-        train_items += [(p, label) for p in sorted((C.REAL_CROPS / d.name).glob("*.jpg"))] * 4
+        classes.append(part)
+        held = max(1, len(renders) // 6) if len(renders) > 1 else 0
+        train, val = renders[:len(renders) - held], renders[len(renders) - held:]
+        if a.views and len(train) > a.views:
+            train = pick.sample(train, a.views)
+        hard = [p for p in synth if str(p) in wrong]
+        if len(synth) > 30:
+            synth = pick.sample(synth, 30)
+        # Les erreurs repassent 3 fois de plus ; les photos réelles, rares, sont répétées.
+        train_items += [(p, label) for p in [*train, *synth, *hard * 3, *real * 4]]
+        val_items += [(p, label) for p in [*val, *sorted((C.SYNTH_VAL / part).glob("*.jpg"))[:8]]]
     if len(classes) < 2:
         raise SystemExit("Pas assez de rendus. Lance d'abord `brick.py generate refs`.")
     print(f"{len(classes)} pièces, {len(train_items)} images train, {len(val_items)} val")
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.backends.cudnn.benchmark = True
+    torch.set_float32_matmul_precision("high")
     model = Normalized(create_backbone(a.backbone)).to(dev)
     if a.init:
         model.load_state_dict(torch.load(a.init, map_location=dev))
     head = ArcFace(model.backbone.num_features, len(classes)).to(dev)
+    net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
+    scale = math.sqrt(batch / 64) if a.batch == 0 else 1.0  # pas d'apprentissage adapté au lot
+    print(f"Lot de {batch} images sur {max(torch.cuda.device_count(), 1)} carte(s), {a.workers} chargeurs", flush=True)
     opt = torch.optim.AdamW([
-        {"params": model.parameters(), "lr": a.lr},
-        {"params": head.parameters(), "lr": 1e-2},
+        {"params": model.parameters(), "lr": a.lr * scale},
+        {"params": head.parameters(), "lr": 1e-2 * scale},
     ], weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
     scaler = torch.amp.GradScaler(enabled=dev == "cuda")
-    kw = dict(batch_size=a.batch, num_workers=a.workers, persistent_workers=a.workers > 0)
+    kw = dict(batch_size=batch, num_workers=a.workers, persistent_workers=a.workers > 0,
+              pin_memory=dev == "cuda")
     train_dl = DataLoader(Refs(train_items, True), shuffle=True, **kw)
     val_dl = DataLoader(Refs(val_items, False), **kw)
+
+    recorder = Recorder() if a.snapshots else None
+    every = max(1, len(train_dl) // a.snapshots) if a.snapshots else 0
+
+    def classify(crops):
+        tf = Refs([], False).tf
+        x = torch.from_numpy(np.stack([tf(image=c)["image"].transpose(2, 0, 1) for c in crops])).to(dev)
+        with torch.no_grad():
+            return [classes[i] for i in (model(x) @ F.normalize(head.weight).T).argmax(1).tolist()]
+
+    def snapshot(caption):
+        model.eval()
+        recorder.snapshot(classify, caption)
+        model.train()
 
     best, start = -1.0, 1
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -136,11 +183,13 @@ def main():
     for epoch in range(start, a.epochs + 1):
         model.train()
         total = 0.0
-        for x, y in train_dl:
-            x, y = x.to(dev), y.to(dev)
+        for step, (x, y) in enumerate(train_dl):
+            if recorder and step % every == 0:
+                snapshot(f"{a.name}  epoch {epoch}/{a.epochs}  {100 * step // len(train_dl):3d}%")
+            x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
             opt.zero_grad()
             with torch.autocast(dev, dtype=torch.float16, enabled=dev == "cuda"):
-                emb = model(x)
+                emb = net(x)
             loss = head(emb, y)
             scaler.scale(loss).backward()
             scaler.step(opt)
@@ -165,6 +214,8 @@ def main():
                     "opt": opt.state_dict(), "sched": sched.state_dict(),
                     "scaler": scaler.state_dict()}, point.with_suffix(".tmp"))
         os.replace(point.with_suffix(".tmp"), point)
+        if recorder:
+            write_video()
 
     model.cpu().load_state_dict(torch.load(C.EMBEDDER_PT, map_location="cpu"))
     model.eval()

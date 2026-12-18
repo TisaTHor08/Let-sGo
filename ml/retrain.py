@@ -16,6 +16,15 @@ def in_progress():
     return (read_json(STATE) or {}).get("active", False)
 
 
+def possible():
+    """Sans les vues de référence (modèle téléchargé), réentraîner réduirait le modèle
+    aux seules pièces corrigées : on l'interdit."""
+    if not C.INDEX_META.exists():
+        return False
+    known = len(set(read_json(C.INDEX_META)))
+    return sum(1 for _ in C.REFS_DIR.glob("*/.done")) >= known // 2
+
+
 def start():
     state = read_json(STATE) or {"cycle": 0}
     if not state.get("active"):
@@ -47,7 +56,8 @@ def run(on_step):
         script("train_detector.py", "--name", f"detector_cycle{n}", "--init", init, *small)
 
     def embedder():
-        small = ["--epochs", 2, "--batch", 8, "--workers", 0] if ESSAI else ["--epochs", 8]
+        # Affinage : 6 rendus par pièce suffisent et gardent un cycle raisonnable.
+        small = ["--epochs", 2, "--batch", 8, "--workers", 0] if ESSAI else ["--epochs", 4, "--views", 6]
         script("train_embedder.py", "--name", f"embedder_cycle{n}",
                "--init", C.MODELS_DIR / "embedder.pt", "--lr", "1e-5", *small)
 

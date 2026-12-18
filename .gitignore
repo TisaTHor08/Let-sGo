@@ -3,3 +3,4 @@ cache/
 *.db-shm
 __pycache__/
 *.pyc
+PROGRESSION*.mp4

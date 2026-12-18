@@ -1,6 +1,7 @@
 """Point d'entrée unique du pipeline.
 
   brick.py auto                        TOUT enchaîner, avec reprise après coupure (= LANCER.bat)
+  brick.py publish / pull              envoyer / récupérer les modèles (Release GitHub)
   brick.py assets                      import auto : Blender, LDraw, poids, mapping catalogue
   brick.py generate scenes --count 800 vidéos synthétiques + labels YOLO
   brick.py generate refs --views 24    vues de référence de chaque pièce
@@ -42,6 +43,14 @@ def main():
                  "-P", C.ML_DIR / "blender" / "generate_scene.py", "--", mode, *rest])
         case ["train", ("detector" | "embedder") as what, *rest]:
             script(f"train_{what}.py", rest)
+        case ["crops", *rest]:
+            script("crops.py", rest)
+        case ["evaluate", *rest]:
+            script("evaluate.py", rest or ["exam"])
+        case ["video", *rest]:
+            script("progress.py", rest)
+        case [("publish" | "pull") as action, *rest]:
+            script("share.py", [action, *rest])
         case ["index", *rest]:
             script("build_index.py", rest)
         case ["scan", *rest]:

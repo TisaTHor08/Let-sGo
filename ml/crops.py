@@ -1,0 +1,53 @@
+"""Découpe les pièces des scènes synthétiques (dont on connaît la vérité) pour que
+l'encodeur apprenne sur des images « comme à la caméra », pas seulement sur des rendus isolés."""
+import json
+import os
+from concurrent.futures import ProcessPoolExecutor
+
+import cv2
+import numpy as np
+
+import common as C
+from scan import square_crop, write_jpg
+
+PER_PART = 60
+MIN_SIDE = 14  # pixels : en dessous, rien à apprendre
+
+
+def cut(job):
+    meta_path, split = job
+    out = C.SYNTH_CROPS if split == "train" else C.SYNTH_VAL
+    stem = meta_path.stem
+    image_path = C.SCENES_DIR / "images" / split / f"{stem}.jpg"
+    if not image_path.exists():
+        return
+    image = cv2.imdecode(np.fromfile(str(image_path), np.uint8), cv2.IMREAD_COLOR)
+    H, W = image.shape[:2]
+    for inst, part, _, x0, y0, x1, y1 in json.loads(meta_path.read_text(encoding="utf-8")):
+        if min((x1 - x0) * W, (y1 - y0) * H) >= MIN_SIDE:
+            write_jpg(out / part / f"{stem}_{inst}.jpg",
+                      square_crop(image, (x0 * W, y0 * H, x1 * W, y1 * H)), bgr=True)
+
+
+def main():
+    seen = C.DATA_DIR / "crops_done.txt"
+    done = set(seen.read_text().split()) if seen.exists() else set()
+    jobs = []
+    for split in ("train", "val"):
+        for path in sorted((C.SCENES_DIR / "meta" / split).glob("*.json")):
+            # Les frames voisines se ressemblent trop : une sur cinq suffit.
+            if int(path.stem.rsplit("_f", 1)[1]) % 5 == 0 and path.stem not in done:
+                jobs.append((path, split))
+    if jobs:
+        with ProcessPoolExecutor(max_workers=max(1, min(12, (os.cpu_count() or 2) - 2))) as pool:
+            list(pool.map(cut, jobs, chunksize=8))
+    for folder in C.SYNTH_CROPS.iterdir() if C.SYNTH_CROPS.exists() else []:
+        for old in sorted(folder.glob("*.jpg"))[:-PER_PART]:  # on garde les plus récents
+            old.unlink()
+    seen.write_text("\n".join(sorted(done | {p.stem for p, _ in jobs})))
+    print(f"Découpes : {len(jobs)} images de scènes traitées, "
+          f"{sum(1 for _ in C.SYNTH_CROPS.rglob('*.jpg'))} pièces découpées au total")
+
+
+if __name__ == "__main__":
+    main()
