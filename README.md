@@ -11,6 +11,27 @@ Catalogue de sets de briques + scanner vidéo de pièces, 100 % local.
 Données : [Rebrickable](https://rebrickable.com/downloads/) (catalogue) et [LDraw](https://www.ldraw.org/) (géométries 3D, téléchargées à l'installation).
 LEGO® est une marque du groupe LEGO, qui ne sponsorise ni n'approuve ce projet.
 
+<!-- SCORE -->
+## Avancement de l'entraînement
+
+Mis à jour automatiquement le 20/12/2026 à 12:03 (examen du tour 2).
+
+| Examen (scènes jamais vues à l'entraînement) | |
+|---|---|
+| Pièces bien identifiées | **2.5%** (objectif 80 %) |
+| Pièces trouvées | 75.5% |
+| Bonne pièce et bonne couleur | 1.8% |
+| Pièces connues | 5734 |
+| Évolution | 2% → 2% → 2% |
+
+Scènes synthétiques, pas de vraies vidéos. Vert : bonne pièce, rouge : trouvée mais mal identifiée, gris : pas trouvée.
+
+![apercu-examen.jpg](docs/apercu-examen.jpg)
+
+![apercu-difficile.jpg](docs/apercu-difficile.jpg)
+
+<!-- /SCORE -->
+
 ## Licence
 
 Logiciel libre sous [GNU AGPL-3.0](LICENSE) : utilisation, modification et redistribution autorisées, y compris commerciales, à condition de publier sous la même licence le code des versions modifiées que vous distribuez ou proposez en service en ligne.
