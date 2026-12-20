@@ -8,7 +8,9 @@ import cv2
 import numpy as np
 
 import common as C
-from scan import square_crop, write_jpg
+import shutil
+
+from scan import CROP_VERSION, square_crop, write_jpg
 
 PER_PART = 60
 MIN_SIDE = 14  # pixels : en dessous, rien à apprendre
@@ -31,6 +33,14 @@ def cut(job):
 
 def main():
     seen = C.DATA_DIR / "crops_done.txt"
+    version = C.DATA_DIR / "crops_version.txt"
+    if (version.read_text().strip() if version.exists() else "1") != str(CROP_VERSION):
+        print("Nouvelle méthode de découpe : toutes les scènes sont redécoupées", flush=True)
+        for folder in (C.SYNTH_CROPS, C.SYNTH_VAL):
+            shutil.rmtree(folder, ignore_errors=True)
+        seen.unlink(missing_ok=True)
+        C.MISTAKES.unlink(missing_ok=True)
+        version.write_text(str(CROP_VERSION))
     done = set(seen.read_text().split()) if seen.exists() else set()
     jobs = []
     for split in ("train", "val"):

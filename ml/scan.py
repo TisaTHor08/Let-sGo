@@ -73,14 +73,31 @@ class ColorMatcher:
         return int(self.ids[k]), self.names[k]
 
 
-def square_crop(img, box, pad=0.15):
+CROP_VERSION = 2  # à augmenter quand la découpe change : les découpes sont refaites
+
+
+def square_crop(img, box, pad=0.15, focus=True):
+    """Découpe carrée centrée sur la boîte. focus : ce qui dépasse de la boîte (pièces voisines,
+    fond) est flouté et atténué, pour que la reconnaissance regarde la pièce et pas son
+    entourage ; appliqué pareil à l'entraînement et au scan."""
     x0, y0, x1, y1 = box
     side = max(x1 - x0, y1 - y0) * (1 + 2 * pad)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     r = int(np.ceil(side / 2))
     padded = cv2.copyMakeBorder(img, r, r, r, r, cv2.BORDER_REPLICATE)
-    cx, cy = int(cx) + r, int(cy) + r
-    return padded[cy - r:cy + r, cx - r:cx + r]
+    icx, icy = int(cx) + r, int(cy) + r
+    crop = padded[icy - r:icy + r, icx - r:icx + r]
+    if not focus or crop.size == 0:
+        return crop
+    mask = np.zeros(crop.shape[:2], np.float32)
+    bx0, by0 = int(x0 - cx + r), int(y0 - cy + r)
+    bx1, by1 = int(np.ceil(x1 - cx + r)), int(np.ceil(y1 - cy + r))
+    mask[max(by0, 0):by1, max(bx0, 0):bx1] = 1
+    k = max(3, (2 * r) // 12 * 2 + 1)
+    mask = cv2.GaussianBlur(mask, (k, k), 0)[..., None]
+    blur = cv2.GaussianBlur(crop, (0, 0), max(2.0, r / 6))
+    dull = blur.astype(np.float32) * 0.4 + 128 * 0.6
+    return (crop * mask + dull * (1 - mask)).astype(np.uint8)
 
 
 def match_sets(found, parts, top=10):

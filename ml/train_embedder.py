@@ -33,12 +33,20 @@ def read_rgb(path):
 class Refs(Dataset):
     def __init__(self, items, train):
         self.items = items
+        # Fortes déformations : la forme doit suffire, pas la couleur, le cadrage ou le flou exact
+        # (sinon l'encodeur retient par cœur les quelques vues de chaque pièce).
         aug = [
+            A.Affine(scale=(0.8, 1.2), translate_percent=(-0.08, 0.08), rotate=(-180, 180), p=0.8),
             A.MotionBlur(blur_limit=(3, 7), p=0.3),
+            A.GaussianBlur(blur_limit=(3, 7), p=0.2),
             A.ImageCompression(quality_range=(35, 85), p=0.4),
             A.Downscale(scale_range=(0.35, 0.9), p=0.4),
             A.RandomBrightnessContrast(p=0.5),
-            A.Affine(scale=(0.85, 1.15), rotate=(-180, 180), p=0.7),
+            A.HueSaturationValue(hue_shift_limit=30, sat_shift_limit=40, val_shift_limit=30, p=0.5),
+            A.ChannelShuffle(p=0.2),
+            A.ToGray(p=0.1),
+            A.CoarseDropout(num_holes_range=(1, 4), hole_height_range=(0.1, 0.3),
+                            hole_width_range=(0.1, 0.3), p=0.4),
         ] if train else []
         self.tf = A.Compose([*aug, A.Resize(C.IMG_SIZE, C.IMG_SIZE),
                              A.Normalize(mean=C.MEAN, std=C.STD)])
@@ -142,8 +150,9 @@ def train(a, batch):
     print(f"Lot de {batch} images sur {max(torch.cuda.device_count(), 1)} carte(s), {a.workers} chargeurs", flush=True)
     opt = torch.optim.AdamW([
         {"params": model.parameters(), "lr": a.lr * scale},
-        {"params": head.parameters(), "lr": 1e-2 * scale},
+        {"params": head.parameters(), "lr": 3e-3 * scale},
     ], weight_decay=1e-4)
+    bases = [g["lr"] for g in opt.param_groups]
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
     scaler = torch.amp.GradScaler(enabled=dev == "cuda")
     kw = dict(batch_size=batch, pin_memory=dev == "cuda")
@@ -188,11 +197,17 @@ def train(a, batch):
             if recorder and step % every == 0:
                 snapshot(f"{a.name}  epoch {epoch}/{a.epochs}  {100 * step // len(train_dl):3d}%")
             x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
+            if epoch == 1:  # montée progressive : un départ trop brusque effondre l'encodeur
+                warm = (step + 1) / len(train_dl)
+                for g, base in zip(opt.param_groups, bases):
+                    g["lr"] = base * warm
             opt.zero_grad()
             with torch.autocast(dev, dtype=torch.float16, enabled=dev == "cuda"):
                 emb = net(x)
             loss = head(emb, y)
             scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_([*model.parameters(), *head.parameters()], 1.0)
             scaler.step(opt)
             scaler.update()
             total += loss.item() * len(y)
