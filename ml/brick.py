@@ -2,6 +2,7 @@
 
   brick.py auto                        TOUT enchaîner, avec reprise après coupure (= LANCER.bat)
   brick.py publish / pull              envoyer / récupérer les modèles (Release GitHub)
+  brick.py showcase [--push]           aperçus annotés + score dans le README (et envoi GitHub)
   brick.py assets                      import auto : Blender, LDraw, poids, mapping catalogue
   brick.py generate scenes --count 800 vidéos synthétiques + labels YOLO
   brick.py generate refs --views 24    vues de référence de chaque pièce
@@ -49,6 +50,8 @@ def main():
             script("evaluate.py", rest or ["exam"])
         case ["video", *rest]:
             script("progress.py", rest)
+        case ["showcase", *rest]:
+            script("showcase.py", rest)
         case [("publish" | "pull") as action, *rest]:
             script("share.py", [action, *rest])
         case ["index", *rest]:

@@ -35,8 +35,8 @@ def main():
     jobs = []
     for split in ("train", "val"):
         for path in sorted((C.SCENES_DIR / "meta" / split).glob("*.json")):
-            # Les frames voisines se ressemblent trop : une sur cinq suffit.
-            if int(path.stem.rsplit("_f", 1)[1]) % 5 == 0 and path.stem not in done:
+            # Les frames voisines se ressemblent trop : une sur trois (9 angles par pièce et par scène).
+            if int(path.stem.rsplit("_f", 1)[1]) % 3 == 0 and path.stem not in done:
                 jobs.append((path, split))
     if jobs:
         with ProcessPoolExecutor(max_workers=max(1, min(12, (os.cpu_count() or 2) - 2))) as pool:

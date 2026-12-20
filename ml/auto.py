@@ -61,6 +61,8 @@ def generate(mode, extra, jobs, count_done, attempts=4):
              "-P", str(C.ML_DIR / "blender" / "generate_scene.py"), "--", mode,
              *map(str, extra), "--shard", f"{i}/{jobs}"],
             stdout=open(log, "w", encoding="utf-8", errors="replace"), stderr=subprocess.STDOUT,
+            # Le rendu est sur le GPU : le CPU reste aux autres programmes de la machine.
+            creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
             # Plusieurs cartes : chaque Blender n'en voit qu'une.
             env={**os.environ, "PYTHONIOENCODING": "utf-8",
                  **({"CUDA_VISIBLE_DEVICES": cards[i % len(cards)]} if cards[i % len(cards)] else {})})
@@ -122,15 +124,17 @@ class Settings:
             self.embedder = ["--batch", 8, "--workers", 0, "--snapshots", 4]
             self.epochs, self.more_epochs = 3, 2
         else:
-            self.scene = common
+            # Scènes chargées et tirage équilibré : chaque pièce doit être vue souvent
+            # « comme à la caméra », sinon l'encodeur n'apprend que les rendus propres.
+            self.scene = [*common, "--min-objects", 40, "--max-objects", 65, "--balanced", 0.7]
             self.bench = [*common, "--frames", 12]
             self.hard = [*common, "--hard", "--min-objects", 24, "--max-objects", 32]
             self.refs = [*common, "--views", 24]
-            self.scenes, self.extra, self.bench_scenes = 800, 200, 30
+            self.scenes, self.extra, self.bench_scenes = 800, 600, 30
             self.detector = []
             self.detector_more = ["--epochs", 10]
             self.embedder = ["--snapshots", 10]
-            self.epochs, self.more_epochs = 30, 4
+            self.epochs, self.more_epochs = 30, 6
         self.pieces = pieces
         self.n_refs = min(pieces or 10**9,
                           sum(1 for v in C.load_manifest()["parts"].values() if v.get("ldraw")))
@@ -185,21 +189,10 @@ def improve(s, target, max_rounds):
         run(["evaluate", "exam"])
         state["history"].append({"round": state["round"], **read_json(C.DATA_DIR / "eval.json", {})})
 
-    while True:
-        r = state["round"]
-        step("exam", exam)
-        history = state["history"]
+    def train_round(r):
+        """Le travail du tour r ; relancé après une coupure, il reprend à l'étape interrompue."""
+        history = [h for h in state["history"] if h["round"] < r]
         last = history[-1]
-        curve = " -> ".join(f"{h['score']:.0%}" for h in history[-8:])
-        print(f"\n>>> Tour {r} : {last['score']:.1%} justes à l'examen (objectif {target:.0%}).  {curve}", flush=True)
-        run(["video"])
-        if not s.essai:
-            step("publish", publish_if_owner)
-        if last["score"] >= target:
-            return
-        if max_rounds and r >= max_rounds:
-            print("Nombre de tours demandé atteint.")
-            return
         # Nombre de tours récents sans progrès d'au moins un point.
         best_before = max((h["score"] for h in history[:-3]), default=0)
         stuck = len(history) > 3 and max(h["score"] for h in history[-3:]) < best_before + 0.01
@@ -207,9 +200,6 @@ def improve(s, target, max_rounds):
             print("    Le score stagne. Je continue (plus d'epochs) ; pour un objectif atteignable plus vite, "
                   "ferme la fenêtre et relance avec moins de pièces : LANCER.bat --pieces 500")
         epochs = s.more_epochs * (3 if stuck else 1)
-        r += 1
-        state.update(round=r, done=[])
-        write_json(LOOP, state)
         print(f"\n{'=' * 64}\nTour d'amélioration {r}   ({time.strftime('%H:%M')})\n{'=' * 64}", flush=True)
         step("scenes", lambda: scenes_step(s, s.extra, s.scenes + (r - 1) * s.extra))
         step("crops", lambda: run(["crops"]))
@@ -220,6 +210,31 @@ def improve(s, target, max_rounds):
         if last["found"] < 0.9 or r % 3 == 0:
             step("detector", lambda: run(["train", "detector", *s.detector_more, "--name", f"detector_r{r}",
                                           "--init", C.MODELS_DIR / "detector.pt"]))
+        # Travail fini : l'examen de ce tour peut avoir lieu.
+        state["done"] = []
+        write_json(LOOP, state)
+
+    while True:
+        r = state["round"]
+        # Pas encore d'examen pour ce tour : son entraînement n'est pas terminé (coupure).
+        if r > 0 and not any(h["round"] == r for h in state["history"]):
+            train_round(r)
+        step("exam", exam)
+        history = state["history"]
+        last = history[-1]
+        curve = " -> ".join(f"{h['score']:.0%}" for h in history[-8:])
+        print(f"\n>>> Tour {r} : {last['score']:.1%} justes à l'examen (objectif {target:.0%}).  {curve}", flush=True)
+        run(["video"])
+        if not s.essai:
+            step("publish", publish_if_owner)
+            step("showcase", showcase_if_owner)
+        if last["score"] >= target:
+            return
+        if max_rounds and r >= max_rounds:
+            print("Nombre de tours demandé atteint.")
+            return
+        state.update(round=r + 1, done=[])
+        write_json(LOOP, state)
 
 
 def publish_if_owner():
@@ -231,6 +246,15 @@ def publish_if_owner():
             print("    (Modèle non publié : lance PUBLIER.bat une fois pour l'envoyer sur GitHub.)")
     except (Exception, SystemExit) as e:
         print(f"    Publication sur GitHub remise au prochain tour : {e}")
+
+
+def showcase_if_owner():
+    """Aperçus annotés + score dans le README, poussés sur GitHub ; un échec n'arrête rien."""
+    try:
+        if share.can_publish():
+            subprocess.call([sys.executable, str(C.ML_DIR / "brick.py"), "showcase", "--push"])
+    except Exception as e:
+        print(f"    README non mis à jour ce tour-ci : {e}")
 
 
 def invalidate(s):

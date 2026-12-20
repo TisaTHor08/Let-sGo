@@ -186,6 +186,8 @@ def setup_render(width, height, samples, device):
     s.cycles.samples = samples
     s.cycles.use_denoising = True
     s.cycles.denoiser = "OPENIMAGEDENOISE"
+    if s.cycles.device == "GPU" and hasattr(s.cycles, "denoising_use_gpu"):
+        s.cycles.denoising_use_gpu = True  # sinon OIDN tourne sur le CPU, déjà saturé
     s.render.use_persistent_data = True
     s.render.resolution_x, s.render.resolution_y = width, height
     s.render.resolution_percentage = 100
@@ -455,6 +457,8 @@ def too_many_crashes(marker):
 def run_scenes(a, lib, palette, body_colors, parts):
     names = list(parts)
     weights = [max(parts[n]["quantity"], 1) ** 0.5 for n in names]
+    cycle = sorted(names)
+    random.Random(a.seed).shuffle(cycle)
     stackable = [n for n in names if STACKABLE.match(parts[n]["name"])
                  and max(int(x) for x in STACKABLE.match(parts[n]["name"]).group(2, 3)) <= 6]
     root = Path(a.root) if a.root else C.SCENES_DIR
@@ -490,8 +494,13 @@ def run_scenes(a, lib, palette, body_colors, parts):
                 if members:
                     assemblies.append(members)
         singles = []
-        for _ in range(rng.randint(a.min_objects, a.max_objects)):
-            part = rng.choices(names, weights=weights)[0]
+        for slot in range(rng.randint(a.min_objects, a.max_objects)):
+            if rng.random() < a.balanced:
+                # Chaque scène prend la tranche suivante du catalogue : toutes les pièces
+                # finissent par apparaître, pas seulement les plus courantes.
+                part = cycle[(idx * a.max_objects + slot) % len(cycle)]
+            else:
+                part = rng.choices(names, weights=weights)[0]
             color = pick_color(rng, parts, part, trans)
             obj = build_mesh(lib, mats, parts[part]["ldraw"], color)
             if obj is None:
@@ -611,6 +620,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--root", help="dossier de sortie des scènes (examen, scène difficile)")
     ap.add_argument("--hard", action="store_true", help="scène chargée, translucides, assemblages")
+    ap.add_argument("--balanced", type=float, default=0.0,
+                    help="part des pièces tirées en faisant le tour du catalogue (les rares aussi)")
     ap.add_argument("--shard", default="0/1", help="i/n : part du travail de ce processus")
     a = ap.parse_args(argv)
     a.shard = tuple(map(int, a.shard.split("/")))
