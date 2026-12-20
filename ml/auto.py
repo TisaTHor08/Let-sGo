@@ -109,7 +109,8 @@ class Settings:
         essai = self.essai = a.essai
         self.device = "cpu" if a.cpu else ("auto" if essai else "gpu")
         self.jobs = a.jobs or len(hardware.render_slots(hardware.gpus(), hardware.ram_gb(), hardware.cpus()))
-        pieces = a.pieces or (8 if essai else 0)
+        # --pieces est retenu d'un lancement à l'autre (LANCER.bat sans option reprend le même choix).
+        pieces = a.pieces if a.pieces is not None else (8 if essai else C.pieces_limit())
         limit = ["--max-parts", pieces] if pieces else []
         common = ["--device", self.device, *limit]
         if essai:
@@ -133,7 +134,7 @@ class Settings:
             self.scenes, self.extra, self.bench_scenes = 800, 600, 30
             self.detector = []
             self.detector_more = ["--epochs", 10]
-            self.embedder = ["--snapshots", 10]
+            self.embedder = ["--snapshots", 10, "--workers", 8]
             self.epochs, self.more_epochs = 30, 6
         self.pieces = pieces
         self.n_refs = min(pieces or 10**9,
@@ -201,7 +202,11 @@ def improve(s, target, max_rounds):
                   "ferme la fenêtre et relance avec moins de pièces : LANCER.bat --pieces 500")
         epochs = s.more_epochs * (3 if stuck else 1)
         print(f"\n{'=' * 64}\nTour d'amélioration {r}   ({time.strftime('%H:%M')})\n{'=' * 64}", flush=True)
-        step("scenes", lambda: scenes_step(s, s.extra, s.scenes + (r - 1) * s.extra))
+        if "scene_start" not in state:
+            done = [int(p.name) for p in (C.SCENES_DIR / "done").glob("*") if p.name.isdigit()]
+            state["scene_start"] = max(done, default=s.scenes - 1) + 1
+            write_json(LOOP, state)
+        step("scenes", lambda: scenes_step(s, s.extra, state["scene_start"]))
         step("crops", lambda: run(["crops"]))
         step("mistakes", lambda: run(["evaluate", "mistakes"]))
         step("embedder", lambda: run([*embedder_args(s, f"embedder_r{r}", epochs, True),
@@ -234,6 +239,7 @@ def improve(s, target, max_rounds):
             print("Nombre de tours demandé atteint.")
             return
         state.update(round=r + 1, done=[])
+        state.pop("scene_start", None)
         write_json(LOOP, state)
 
 
@@ -276,17 +282,23 @@ def invalidate(s):
     signature = hashlib.sha256(text.encode()).hexdigest()
     previous = STATE / "parts_signature"
     if previous.exists() and previous.read_text() != signature:
-        print("La liste des pièces a changé : références et reconnaissance sont refaites.")
-        for key in ("refs", "crops", "embedder", "index"):
+        print("La liste des pièces a changé : références, reconnaissance et examen sont refaits.")
+        for key in ("refs", "crops", "embedder", "index", "bench", "hard"):
             (STATE / f"{key}.done").unlink(missing_ok=True)
+        # L'examen ne doit contenir que des pièces apprises.
+        for folder in (C.BENCH_DIR, C.HARD_DIR, C.PROGRESS_DIR):
+            shutil.rmtree(folder, ignore_errors=True)
         LOOP.unlink(missing_ok=True)
+        C.MISTAKES.unlink(missing_ok=True)
     previous.write_text(signature)
+    C.PIECES_FILE.write_text(str(s.pieces))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--objectif", type=float, default=80, help="%% de pièces justes à l'examen")
-    ap.add_argument("--pieces", type=int, default=0, help="se limiter aux N pièces les plus utiles (0 = toutes)")
+    ap.add_argument("--pieces", type=int, default=None,
+                    help="se limiter aux N pièces les plus utiles (0 = toutes) ; retenu pour les lancements suivants")
     ap.add_argument("--jobs", type=int, default=0, help="Blender en parallèle (0 = automatique)")
     ap.add_argument("--max-tours", type=int, default=0, help="0 = sans limite")
     ap.add_argument("--continuer", action="store_true", help="améliorer un modèle téléchargé")

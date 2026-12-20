@@ -55,10 +55,31 @@ def load_manifest():
     return json.loads(MANIFEST.read_text(encoding="utf-8"))
 
 
+PIECES_FILE = DATA_DIR / "state" / "pieces"
+
+
+def pieces_limit():
+    """Nombre de pièces apprises (0 = toutes), choisi par `LANCER.bat --pieces N` et retenu."""
+    try:
+        return int(PIECES_FILE.read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def active_parts():
+    """Les pièces apprises : les N premières (les plus utiles) qui ont une géométrie LDraw,
+    dans le même ordre que `generate_scene.py --max-parts N`."""
+    parts = load_manifest()["parts"]
+    n = pieces_limit()
+    if not n:
+        return set(parts)
+    return set([k for k, v in parts.items() if v.get("ldraw")][:n])
+
+
 def part_images():
     """(id, rendus seuls, découpes de scènes, photos réelles) pour chaque pièce de la liste.
     Les dossiers d'anciennes listes sont ignorés."""
-    for part in sorted(load_manifest()["parts"]):
+    for part in sorted(active_parts()):
         folder = REFS_DIR / part
         renders = sorted(folder.glob("*.jpg")) if (folder / ".done").exists() else []
         synth = sorted((SYNTH_CROPS / part).glob("*.jpg"))

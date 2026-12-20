@@ -146,10 +146,11 @@ def train(a, batch):
     ], weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
     scaler = torch.amp.GradScaler(enabled=dev == "cuda")
-    kw = dict(batch_size=batch, num_workers=a.workers, persistent_workers=a.workers > 0,
-              pin_memory=dev == "cuda")
-    train_dl = DataLoader(Refs(train_items, True), shuffle=True, **kw)
-    val_dl = DataLoader(Refs(val_items, False), **kw)
+    kw = dict(batch_size=batch, pin_memory=dev == "cuda")
+    train_dl = DataLoader(Refs(train_items, True), shuffle=True, num_workers=a.workers,
+                          persistent_workers=a.workers > 0, **kw)
+    # Validation : peu de chargeurs, libérés après chaque passe (chacun coûte ~1,5 Go de mémoire).
+    val_dl = DataLoader(Refs(val_items, False), num_workers=min(a.workers, 4), **kw)
 
     recorder = Recorder() if a.snapshots else None
     every = max(1, len(train_dl) // a.snapshots) if a.snapshots else 0
