@@ -85,8 +85,8 @@ class Normalized(torch.nn.Module):
         return F.normalize(self.backbone(x), dim=1)
 
 
-def create_backbone(name, size=C.IMG_SIZE):
-    kwargs = {"img_size": size} if name.startswith("dinov2") else {}
+def create_backbone(name, size=C.IMG_SIZE, drop_path=0.0):
+    kwargs = {"img_size": size, "drop_path_rate": drop_path} if name.startswith("dinov2") else {}
     return timm.create_model(C.BACKBONES[name], pretrained=True, num_classes=0, **kwargs)
 
 
@@ -94,6 +94,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--backbone", default="dinov2", choices=list(C.BACKBONES))
     ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--drop-path", type=float, default=0.0,
+                    help="profondeur stochastique : saute des blocs au hasard, contre l'apprentissage par cœur")
+    ap.add_argument("--layer-decay", type=float, default=1.0,
+                    help="pas réduit d'un facteur par bloc en descendant : les premiers blocs bougent peu")
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
     ap.add_argument("--imgsz", type=int, default=C.IMG_SIZE, help="côté des découpes vues par l'encodeur")
     ap.add_argument("--batch", type=int, default=0, help="0 = selon la mémoire vidéo")
     ap.add_argument("--lr", type=float, default=3e-5)
@@ -174,7 +179,7 @@ def train(a, batch):
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.backends.cudnn.benchmark = True
     torch.set_float32_matmul_precision("high")
-    model = Normalized(create_backbone(a.backbone, a.imgsz)).to(dev)
+    model = Normalized(create_backbone(a.backbone, a.imgsz, a.drop_path)).to(dev)
     if a.init:
         saved_as = C.EMBEDDER_BACKBONE.read_text().strip() if C.EMBEDDER_BACKBONE.exists() else "dinov2"
         if saved_as == a.backbone:
@@ -189,10 +194,17 @@ def train(a, batch):
     net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
     scale = math.sqrt(batch / 64) if a.batch == 0 else 1.0  # pas d'apprentissage adapté au lot
     print(f"Lot de {batch} images sur {max(torch.cuda.device_count(), 1)} carte(s), {a.workers} chargeurs", flush=True)
+    if a.layer_decay < 1:
+        from timm.optim._param_groups import param_groups_layer_decay
+        groups = param_groups_layer_decay(model.backbone, weight_decay=a.weight_decay, layer_decay=a.layer_decay)
+        for g in groups:
+            g["lr"] = a.lr * scale * g.pop("lr_scale")
+    else:
+        groups = [{"params": model.parameters(), "lr": a.lr * scale}]
     opt = torch.optim.AdamW([
-        {"params": model.parameters(), "lr": a.lr * scale},
+        *groups,
         {"params": [*head.parameters(), *studs.parameters()], "lr": 3e-3 * scale},
-    ], weight_decay=1e-4)
+    ], weight_decay=a.weight_decay)
     bases = [g["lr"] for g in opt.param_groups]
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
     scaler = torch.amp.GradScaler(enabled=dev == "cuda")
@@ -224,7 +236,8 @@ def train(a, batch):
     C.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     point = C.RUNS_DIR / f"{a.name}_resume.pt"
     signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs, "per_epoch": SYNTH_PER_EPOCH,
-                 "studs": STUD_WEIGHT, "imgsz": a.imgsz}
+                 "studs": STUD_WEIGHT, "imgsz": a.imgsz,
+                 "regul": [a.drop_path, a.layer_decay, a.weight_decay]}
     if point.exists():
         ck = torch.load(point, map_location="cpu", weights_only=False)
         if ck["signature"] == signature:

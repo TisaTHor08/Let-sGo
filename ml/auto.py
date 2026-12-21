@@ -135,8 +135,11 @@ class Settings:
             self.detector = []
             self.detector_more = ["--epochs", 10]
             # DINOv2-base : 4 fois plus de paramètres que la version small, plafonnée vers 67 %.
-            self.embedder = ["--backbone", "dinov2b", "--batch", 96, "--snapshots", 10, "--workers", 8]
-            self.epochs, self.more_epochs = 12, 4
+            # Régularisé (blocs sautés au hasard, premiers blocs presque figés, poids pénalisés) :
+            # sans cela il apprend ses scènes par cœur dès la 8e passe.
+            self.embedder = ["--backbone", "dinov2b", "--batch", 96, "--snapshots", 10, "--workers", 8,
+                             "--drop-path", 0.15, "--layer-decay", 0.75, "--weight-decay", 0.05, "--lr", 1e-4]
+            self.epochs, self.more_epochs = 10, 4
         self.pieces = pieces
         self.n_refs = min(pieces or 10**9,
                           sum(1 for v in C.load_manifest()["parts"].values() if v.get("ldraw")))
@@ -210,8 +213,9 @@ def improve(s, target, max_rounds):
         step("scenes", lambda: scenes_step(s, s.extra, state["scene_start"]))
         step("crops", lambda: run(["crops"]))
         step("mistakes", lambda: run(["evaluate", "mistakes"]))
-        step("embedder", lambda: run([*embedder_args(s, f"embedder_r{r}", epochs, True),
-                                      "--views", 6, "--lr", "1e-5"]))
+        # Réentraînement complet depuis les poids préentraînés, sur toutes les scènes (nouvelles
+        # comprises) : affiner un modèle déjà spécialisé le fait apprendre par cœur sans progrès.
+        step("embedder", lambda: run(embedder_args(s, f"embedder_r{r}", s.epochs, False)))
         step("index", lambda: run(["index"]))
         if last["found"] < 0.9 or r % 3 == 0:
             step("detector", lambda: run(["train", "detector", *s.detector_more, "--name", f"detector_r{r}",
