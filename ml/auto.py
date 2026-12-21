@@ -217,7 +217,7 @@ def improve(s, target, max_rounds):
         # comprises) : affiner un modèle déjà spécialisé le fait apprendre par cœur sans progrès.
         step("embedder", lambda: run(embedder_args(s, f"embedder_r{r}", s.epochs, False)))
         step("index", lambda: run(["index"]))
-        if last["found"] < 0.9 or r % 3 == 0:
+        if last["found"] < 0.99 or r % 3 == 0:  # objectif : 99 % des pièces trouvées
             step("detector", lambda: run(["train", "detector", *s.detector_more, "--name", f"detector_r{r}",
                                           "--init", C.MODELS_DIR / "detector.pt"]))
         # Travail fini : l'examen de ce tour peut avoir lieu.
