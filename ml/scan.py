@@ -75,6 +75,8 @@ class ColorMatcher:
 
 
 CROP_VERSION = 3
+STUD_MIX = 0.0   # poids de l'accord « dimensions en tenons prédites / dimensions du candidat »
+RERANK_TOP = 5   # candidats de l'encodeur soumis au second étage
 HEAD_MIX = 1.0  # part du classifieur appris (le reste : l'index). Mesuré sur l'examen : 76,8 % seul, 73,4 % à 0,7, 65,6 % index seul
 
 
@@ -148,10 +150,52 @@ class Scanner:
         if C.HEAD_FILE.exists() and C.HEAD_META.exists():
             self.head = np.load(C.HEAD_FILE)
             self.head_labels = json.loads(C.HEAD_META.read_text(encoding="utf-8"))
+        self.studs = dict(np.load(C.STUDS_FILE)) if C.STUDS_FILE.exists() else None
+        # Second étage (facultatif) : il ne tranche qu'entre les premiers candidats de l'encodeur.
+        self.rerank = None
+        if C.RERANK_ONNX.exists() and C.RERANK_HEAD.exists() and C.RERANK_META.exists():
+            labels = json.loads(C.RERANK_META.read_text(encoding="utf-8"))
+            if labels == self.head_labels:
+                self.rerank = (session(C.RERANK_ONNX), np.load(C.RERANK_HEAD),
+                               dict(np.load(C.RERANK_STUDS)) if C.RERANK_STUDS.exists() else None)
+
+    @staticmethod
+    def stud_logp(studs, vecs):
+        """log P(dimensions en tenons de chaque pièce | découpes), moyenné sur les vues."""
+        n = int(studs["max_studs"]) + 1
+        logits = (vecs @ studs["weight"].T + studs["bias"]).reshape(len(vecs), 2, n)
+        logits -= logits.max(2, keepdims=True)
+        logp = (logits - np.log(np.exp(logits).sum(2, keepdims=True))).mean(0)
+        dims = studs["dims"]
+        known = dims[:, 0] >= 0
+        return np.where(known, logp[0, dims[:, 0].clip(0)] + logp[1, dims[:, 1].clip(0)], 0.0)
+
+    def candidates(self, crops, stud_mix=None, rerank=True):
+        """[(pièce, score)] du meilleur au moins bon, sur toutes les vues d'une même pièce."""
+        stud_mix = STUD_MIX if stud_mix is None else stud_mix
+        vecs = embed(self.embedder, crops)
+        score = (vecs @ self.head.T).mean(0)
+        if self.studs is not None and stud_mix:
+            score = score + stud_mix * self.stud_logp(self.studs, vecs)
+        order = np.argsort(-score)
+        if rerank and self.rerank is not None:
+            sess, head, studs = self.rerank
+            top = order[:RERANK_TOP]
+            v2 = embed(sess, crops)
+            s2 = (v2 @ head[top].T).mean(0)
+            if studs is not None and stud_mix:
+                s2 = s2 + stud_mix * self.stud_logp(studs, v2)[top]
+            top = top[np.argsort(-s2)]
+            score = score.copy()
+            score[top] = np.sort(s2)[::-1]
+            order = np.concatenate([top, order[RERANK_TOP:]])
+        return [(self.head_labels[k], float(score[k])) for k in order[:10]]
 
     def classify(self, crops, mix=None):
         """mix : part du classifieur dans le score (le reste : l'index). None = HEAD_MIX."""
         mix = HEAD_MIX if mix is None else mix
+        if self.head is not None and mix >= 1:
+            return self.candidates(crops)[0]
         vecs = embed(self.embedder, crops)
         votes = defaultdict(float)
         if self.head is not None and mix > 0:

@@ -75,6 +75,15 @@ class ArcFace(torch.nn.Module):
         logits = torch.where(hot, (theta + self.m).clamp(max=math.pi).cos(), cos)
         return F.cross_entropy(logits * self.s, labels)
 
+    def hard(self, emb, labels, k):
+        """Départage : la bonne pièce contre ses k sosies les plus proches (avec la marge)."""
+        cos = F.linear(F.normalize(emb.float()), F.normalize(self.weight))
+        true = cos.gather(1, labels[:, None]).clamp(-1 + 1e-7, 1 - 1e-7)
+        pos = (true.acos() + self.m).clamp(max=math.pi).cos()
+        neg = cos.scatter(1, labels[:, None], -2.0).topk(k, dim=1).values
+        logits = torch.cat([pos, neg], 1) * self.s
+        return F.cross_entropy(logits, torch.zeros_like(labels))
+
 
 class Normalized(torch.nn.Module):
     def __init__(self, backbone):
@@ -99,6 +108,10 @@ def main():
     ap.add_argument("--layer-decay", type=float, default=1.0,
                     help="pas réduit d'un facteur par bloc en descendant : les premiers blocs bougent peu")
     ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--role", default="embedder", choices=["embedder", "rerank"],
+                    help="rerank : second étage qui tranche entre les premiers candidats de l'encodeur")
+    ap.add_argument("--hard-k", type=int, default=0, help="sosies opposés à la bonne pièce (0 = non)")
+    ap.add_argument("--hard-weight", type=float, default=1.0)
     ap.add_argument("--imgsz", type=int, default=C.IMG_SIZE, help="côté des découpes vues par l'encodeur")
     ap.add_argument("--batch", type=int, default=0, help="0 = selon la mémoire vidéo")
     ap.add_argument("--lr", type=float, default=3e-5)
@@ -127,6 +140,25 @@ def main():
 SYNTH_PER_EPOCH = 150
 STUD_MM, MAX_STUDS = 8.0, 16  # 1 tenon = 8 mm ; au-delà de 16 tenons, une seule classe
 STUD_WEIGHT = 0.3  # poids de la tâche « compter les tenons » à côté d'ArcFace
+
+
+def paths(role):
+    if role == "rerank":
+        return {"pt": C.MODELS_DIR / "rerank.pt", "onnx": C.RERANK_ONNX, "backbone": C.MODELS_DIR / "rerank.backbone",
+                "head_pt": C.MODELS_DIR / "rerank_head.pt", "head": C.RERANK_HEAD, "meta": C.RERANK_META,
+                "studs": C.RERANK_STUDS}
+    return {"pt": C.EMBEDDER_PT, "onnx": C.EMBEDDER_ONNX, "backbone": C.EMBEDDER_BACKBONE,
+            "head_pt": C.MODELS_DIR / "embedder_head.pt", "head": C.HEAD_FILE, "meta": C.HEAD_META,
+            "studs": C.STUDS_FILE}
+
+
+def export_head(out, saved):
+    """Classifieur (une direction par pièce) et tête des tenons, lus par le scan sans PyTorch."""
+    np.save(out["head"], saved["weight"].numpy().astype(np.float32))
+    out["meta"].write_text(json.dumps(saved["classes"]), encoding="utf-8")
+    if "studs" in saved:
+        np.savez(out["studs"], weight=saved["studs"]["weight"].numpy(), bias=saved["studs"]["bias"].numpy(),
+                 dims=stud_dims(saved["classes"]).numpy(), max_studs=MAX_STUDS)
 
 
 def stud_dims(classes):
@@ -183,7 +215,14 @@ def train(a, batch):
     if a.init:
         saved_as = C.EMBEDDER_BACKBONE.read_text().strip() if C.EMBEDDER_BACKBONE.exists() else "dinov2"
         if saved_as == a.backbone:
-            model.load_state_dict(torch.load(a.init, map_location=dev))
+            state = torch.load(a.init, map_location=dev)
+            key, mine = "backbone.pos_embed", model.state_dict()["backbone.pos_embed"]
+            if key in state and state[key].shape != mine.shape:
+                # Découpes plus grandes : la grille de positions est rééchantillonnée.
+                from timm.layers import resample_abs_pos_embed
+                grid = a.imgsz // 14
+                state[key] = resample_abs_pos_embed(state[key], new_size=(grid, grid), num_prefix_tokens=1)
+            model.load_state_dict(state)
         else:
             print(f"Encodeur de départ en {saved_as}, pas en {a.backbone} : départ des poids préentraînés", flush=True)
     head = ArcFace(model.backbone.num_features, len(classes)).to(dev)
@@ -191,6 +230,14 @@ def train(a, batch):
     # efface la taille réelle ; le modèle doit compter les tenons pour départager 1x10 et 1x12.
     dims = stud_dims(classes).to(dev)
     studs = torch.nn.Linear(model.backbone.num_features, 2 * (MAX_STUDS + 1)).to(dev)
+    out = paths(a.role)
+    if a.init and a.role == "rerank":
+        # Le second étage part des directions de pièces de l'encodeur : ses sosies ont un sens d'emblée.
+        first = torch.load(C.MODELS_DIR / "embedder_head.pt", map_location="cpu")
+        if first["classes"] == classes:
+            head.weight.data.copy_(first["weight"].to(dev))
+            if "studs" in first:
+                studs.load_state_dict(first["studs"])
     net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
     scale = math.sqrt(batch / 64) if a.batch == 0 else 1.0  # pas d'apprentissage adapté au lot
     print(f"Lot de {batch} images sur {max(torch.cuda.device_count(), 1)} carte(s), {a.workers} chargeurs", flush=True)
@@ -237,7 +284,8 @@ def train(a, batch):
     point = C.RUNS_DIR / f"{a.name}_resume.pt"
     signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs, "per_epoch": SYNTH_PER_EPOCH,
                  "studs": STUD_WEIGHT, "imgsz": a.imgsz,
-                 "regul": [a.drop_path, a.layer_decay, a.weight_decay]}
+                 "regul": [a.drop_path, a.layer_decay, a.weight_decay],
+                 "role": a.role, "hard": [a.hard_k, a.hard_weight]}
     if point.exists():
         ck = torch.load(point, map_location="cpu", weights_only=False)
         if ck["signature"] == signature:
@@ -267,6 +315,8 @@ def train(a, batch):
             with torch.autocast(dev, dtype=torch.float16, enabled=dev == "cuda"):
                 emb = net(x)
             loss = head(emb, y)
+            if a.hard_k:
+                loss = loss + a.hard_weight * head.hard(emb, y, a.hard_k)
             if STUD_WEIGHT:
                 logits = studs(emb.float()).view(len(y), 2, MAX_STUDS + 1)
                 target = dims[y]
@@ -298,11 +348,12 @@ def train(a, batch):
               flush=True)
         if crops_acc > best:
             best = crops_acc
-            torch.save(model.state_dict(), C.EMBEDDER_PT.with_suffix(".tmp"))
-            os.replace(C.EMBEDDER_PT.with_suffix(".tmp"), C.EMBEDDER_PT)
-            C.EMBEDDER_BACKBONE.write_text(a.backbone)
-            torch.save({"classes": classes, "weight": F.normalize(head.weight.detach().float()).cpu()},
-                       C.MODELS_DIR / "embedder_head.pt")
+            torch.save(model.state_dict(), out["pt"].with_suffix(".tmp"))
+            os.replace(out["pt"].with_suffix(".tmp"), out["pt"])
+            out["backbone"].write_text(a.backbone)
+            torch.save({"classes": classes, "weight": F.normalize(head.weight.detach().float()).cpu(),
+                        "studs": {k: v.detach().float().cpu() for k, v in studs.state_dict().items()},
+                        "imgsz": a.imgsz}, out["head_pt"])
         torch.save({"signature": signature, "epoch": epoch, "best": best,
                     "model": model.state_dict(), "head": head.state_dict(), "studs": studs.state_dict(),
                     "opt": opt.state_dict(), "sched": sched.state_dict(),
@@ -311,19 +362,17 @@ def train(a, batch):
         if recorder:
             write_video()
 
-    model.cpu().load_state_dict(torch.load(C.EMBEDDER_PT, map_location="cpu"))
+    model.cpu().load_state_dict(torch.load(out["pt"], map_location="cpu"))
     model.eval()
     torch.onnx.export(
-        model, (torch.zeros(1, 3, a.imgsz, a.imgsz),), str(C.EMBEDDER_ONNX),
+        model, (torch.zeros(1, 3, a.imgsz, a.imgsz),), str(out["onnx"]),
         input_names=["image"], output_names=["embedding"],
         dynamic_axes={"image": {0: "batch"}, "embedding": {0: "batch"}},
         opset_version=17, dynamo=False,
     )
     # Classifieur de la tête ArcFace : une direction par pièce, utilisée par le scan.
-    saved = torch.load(C.MODELS_DIR / "embedder_head.pt", map_location="cpu")
-    np.save(C.HEAD_FILE, saved["weight"].numpy().astype(np.float32))
-    C.HEAD_META.write_text(json.dumps(saved["classes"]), encoding="utf-8")
-    print(f"Encodeur exporté : {C.EMBEDDER_ONNX} (meilleur val top1 {best:.1%} sur les découpes de scènes)")
+    export_head(out, torch.load(out["head_pt"], map_location="cpu"))
+    print(f"Encodeur exporté : {out['onnx']} (meilleur val top1 {best:.1%} sur les découpes de scènes)")
     print("Pense à (re)construire l'index : `brick.py index`")
 
 

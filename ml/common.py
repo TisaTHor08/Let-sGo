@@ -32,6 +32,12 @@ INDEX_FILE = MODELS_DIR / "parts.usearch"
 INDEX_META = MODELS_DIR / "parts.index.json"
 HEAD_FILE = MODELS_DIR / "parts.head.npy"     # classifieur : une direction par pièce apprise
 HEAD_META = MODELS_DIR / "parts.head.json"
+STUDS_FILE = MODELS_DIR / "parts.studs.npz"  # tête « compter les tenons » de l'encodeur
+# Second étage : tranche entre les 5 premiers candidats de l'encodeur (découpes plus fines).
+RERANK_ONNX = MODELS_DIR / "rerank.onnx"
+RERANK_HEAD = MODELS_DIR / "rerank.head.npy"
+RERANK_META = MODELS_DIR / "rerank.head.json"
+RERANK_STUDS = MODELS_DIR / "rerank.studs.npz"
 
 MANIFEST_VERSION = 2
 GEN_VERSION = 2  # à augmenter quand le contenu des scènes change : elles sont alors régénérées
