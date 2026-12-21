@@ -23,10 +23,13 @@ def session(path):
 
 def embed(sess, images_rgb, batch=32):
     mean, std = np.float32(C.MEAN), np.float32(C.STD)
+    # Taille d'entrée fixée à l'export : un encodeur entraîné en 336 se lit en 336.
+    side = sess.get_inputs()[0].shape[2]
+    side = side if isinstance(side, int) else C.IMG_SIZE
     out = []
     for i in range(0, len(images_rgb), batch):
         x = np.stack([
-            (cv2.resize(im, (C.IMG_SIZE, C.IMG_SIZE)).astype(np.float32) / 255 - mean) / std
+            (cv2.resize(im, (side, side)).astype(np.float32) / 255 - mean) / std
             for im in images_rgb[i:i + batch]
         ]).transpose(0, 3, 1, 2)
         out.append(sess.run(None, {"image": np.ascontiguousarray(x)})[0])

@@ -45,9 +45,19 @@ def same_shape(parts, a, b):
     return a == b or (parts[a]["ldraw"] is not None and parts[a]["ldraw"] == parts.get(b, {}).get("ldraw"))
 
 
+TWIN_MAX_PX = 48  # en dessous, les détails (tenons, dessous) qui départagent deux pièces miroir sont illisibles
+
+
+def mirror_twins(parts, a, b):
+    """Pièces gauche/droite : même silhouette au miroir près, départagées seulement par les détails."""
+    def base(p):
+        return (parts.get(p, {}).get("name") or "").replace(" Left", " #").replace(" Right", " #")
+    return a != b and " #" in base(a) and base(a) == base(b)
+
+
 def exam():
     scanner = Scanner()
-    total = correct = found = colors = false_tracks = 0
+    total = correct = found = colors = false_tracks = tolerated = 0
     for name, frames in scenes(C.BENCH_DIR).items():
         images = [read_image(p) for p, _ in frames]
         H, W = images[0].shape[:2]
@@ -73,17 +83,23 @@ def exam():
                 found += 1
                 ok = same_shape(scanner.parts, truth[inst][0], t["part"])
                 correct += ok
+                # Indulgence : jumeaux miroir vus trop petits sur toutes les images de la vidéo.
+                biggest = max(max(b[2] - b[0], b[3] - b[1]) for b in t["boxes"].values())
+                tolerated += (not ok and biggest < TWIN_MAX_PX
+                              and mirror_twins(scanner.parts, truth[inst][0], t["part"]))
                 colors += ok and str(t["color_id"]) == truth[inst][1]
         total += sum(1 for i in truth if seen[i] >= 3)
         false_tracks += len(result["tracks"]) - len(used_t)
         print(f"  {name} : {correct}/{total} justes jusqu'ici", flush=True)
     n = max(total, 1)
     report = {"pieces": total, "score": correct / n, "found": found / n,
-              "color": colors / n, "false_tracks": false_tracks}
+              "color": colors / n, "false_tracks": false_tracks,
+              "tolerant": (correct + tolerated) / n}
     EVAL.write_text(json.dumps(report), encoding="utf-8")
     print(f"EXAMEN : {report['score']:.1%} de pièces justes ({correct}/{total}), "
           f"{report['found']:.1%} trouvées, {report['color']:.1%} justes avec la couleur, "
-          f"{false_tracks} détection(s) en trop")
+          f"{false_tracks} détection(s) en trop ; {report['tolerant']:.1%} en acceptant les jumeaux "
+          f"miroir trop petits pour être départagés")
 
 
 def mistakes(limit=20000):

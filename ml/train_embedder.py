@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader, Dataset
 import common as C
 import hardware
 from progress import Recorder, write_video
+import part_sizes
 
 os.environ.setdefault("HF_HOME", str(C.WEIGHTS_DIR / "hf"))
 import timm  # noqa: E402
@@ -31,7 +32,7 @@ def read_rgb(path):
 
 
 class Refs(Dataset):
-    def __init__(self, items, train):
+    def __init__(self, items, train, size=C.IMG_SIZE):
         self.items = items
         # Fortes déformations : la forme doit suffire, pas la couleur, le cadrage ou le flou exact
         # (sinon l'encodeur retient par cœur les quelques vues de chaque pièce).
@@ -48,7 +49,7 @@ class Refs(Dataset):
             A.CoarseDropout(num_holes_range=(1, 4), hole_height_range=(0.1, 0.3),
                             hole_width_range=(0.1, 0.3), p=0.4),
         ] if train else []
-        self.tf = A.Compose([*aug, A.Resize(C.IMG_SIZE, C.IMG_SIZE),
+        self.tf = A.Compose([*aug, A.Resize(size, size),
                              A.Normalize(mean=C.MEAN, std=C.STD)])
 
     def __len__(self):
@@ -84,8 +85,8 @@ class Normalized(torch.nn.Module):
         return F.normalize(self.backbone(x), dim=1)
 
 
-def create_backbone(name):
-    kwargs = {"img_size": C.IMG_SIZE} if name.startswith("dinov2") else {}
+def create_backbone(name, size=C.IMG_SIZE):
+    kwargs = {"img_size": size} if name.startswith("dinov2") else {}
     return timm.create_model(C.BACKBONES[name], pretrained=True, num_classes=0, **kwargs)
 
 
@@ -93,6 +94,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--backbone", default="dinov2", choices=list(C.BACKBONES))
     ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--imgsz", type=int, default=C.IMG_SIZE, help="côté des découpes vues par l'encodeur")
     ap.add_argument("--batch", type=int, default=0, help="0 = selon la mémoire vidéo")
     ap.add_argument("--lr", type=float, default=3e-5)
     ap.add_argument("--workers", type=int, default=hardware.workers())
@@ -117,7 +119,22 @@ def main():
         print(f"Mémoire vidéo insuffisante : nouveau lot de {batch}", flush=True)
 
 
-SYNTH_PER_EPOCH = 150  # découpes de scènes par pièce et par epoch, retirées à chaque epoch
+SYNTH_PER_EPOCH = 150
+STUD_MM, MAX_STUDS = 8.0, 16  # 1 tenon = 8 mm ; au-delà de 16 tenons, une seule classe
+STUD_WEIGHT = 0.3  # poids de la tâche « compter les tenons » à côté d'ArcFace
+
+
+def stud_dims(classes):
+    """(longueur, largeur) en tenons de chaque pièce, d'après ses cotes LDraw (-1 : inconnue)."""
+    sizes = part_sizes.load()
+    out = []
+    for part in classes:
+        if part in sizes:
+            a, b, _ = sizes[part]
+            out.append([min(MAX_STUDS, max(1, round(a / STUD_MM))), min(MAX_STUDS, max(1, round(b / STUD_MM)))])
+        else:
+            out.append([-1, -1])
+    return torch.tensor(out)  # découpes de scènes par pièce et par epoch, retirées à chaque epoch
 
 
 def train(a, batch):
@@ -157,7 +174,7 @@ def train(a, batch):
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.backends.cudnn.benchmark = True
     torch.set_float32_matmul_precision("high")
-    model = Normalized(create_backbone(a.backbone)).to(dev)
+    model = Normalized(create_backbone(a.backbone, a.imgsz)).to(dev)
     if a.init:
         saved_as = C.EMBEDDER_BACKBONE.read_text().strip() if C.EMBEDDER_BACKBONE.exists() else "dinov2"
         if saved_as == a.backbone:
@@ -165,12 +182,16 @@ def train(a, batch):
         else:
             print(f"Encodeur de départ en {saved_as}, pas en {a.backbone} : départ des poids préentraînés", flush=True)
     head = ArcFace(model.backbone.num_features, len(classes)).to(dev)
+    # Tâche annexe : prédire longueur et largeur en tenons depuis la découpe. La découpe carrée
+    # efface la taille réelle ; le modèle doit compter les tenons pour départager 1x10 et 1x12.
+    dims = stud_dims(classes).to(dev)
+    studs = torch.nn.Linear(model.backbone.num_features, 2 * (MAX_STUDS + 1)).to(dev)
     net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
     scale = math.sqrt(batch / 64) if a.batch == 0 else 1.0  # pas d'apprentissage adapté au lot
     print(f"Lot de {batch} images sur {max(torch.cuda.device_count(), 1)} carte(s), {a.workers} chargeurs", flush=True)
     opt = torch.optim.AdamW([
         {"params": model.parameters(), "lr": a.lr * scale},
-        {"params": head.parameters(), "lr": 3e-3 * scale},
+        {"params": [*head.parameters(), *studs.parameters()], "lr": 3e-3 * scale},
     ], weight_decay=1e-4)
     bases = [g["lr"] for g in opt.param_groups]
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
@@ -178,17 +199,17 @@ def train(a, batch):
     kw = dict(batch_size=batch, pin_memory=dev == "cuda")
 
     def loader(epoch):
-        return DataLoader(Refs(epoch_items(epoch), True), shuffle=True, num_workers=a.workers, **kw)
+        return DataLoader(Refs(epoch_items(epoch), True, a.imgsz), shuffle=True, num_workers=a.workers, **kw)
 
     train_dl = loader(1)
     # Validation : peu de chargeurs, libérés après chaque passe (chacun coûte ~1,5 Go de mémoire).
-    val_dl = DataLoader(Refs(val_items, False), num_workers=min(a.workers, 4), **kw)
+    val_dl = DataLoader(Refs(val_items, False, a.imgsz), num_workers=min(a.workers, 4), **kw)
 
     recorder = Recorder() if a.snapshots else None
     every = max(1, len(train_dl) // a.snapshots) if a.snapshots else 0
 
     def classify(crops):
-        tf = Refs([], False).tf
+        tf = Refs([], False, a.imgsz).tf
         x = torch.from_numpy(np.stack([tf(image=c)["image"].transpose(2, 0, 1) for c in crops])).to(dev)
         with torch.no_grad():
             return [classes[i] for i in (model(x) @ F.normalize(head.weight).T).argmax(1).tolist()]
@@ -202,12 +223,14 @@ def train(a, batch):
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     C.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     point = C.RUNS_DIR / f"{a.name}_resume.pt"
-    signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs, "per_epoch": SYNTH_PER_EPOCH}
+    signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs, "per_epoch": SYNTH_PER_EPOCH,
+                 "studs": STUD_WEIGHT, "imgsz": a.imgsz}
     if point.exists():
         ck = torch.load(point, map_location="cpu", weights_only=False)
         if ck["signature"] == signature:
             model.load_state_dict(ck["model"])
             head.load_state_dict(ck["head"])
+            studs.load_state_dict(ck["studs"])
             opt.load_state_dict(ck["opt"])
             sched.load_state_dict(ck["sched"])
             scaler.load_state_dict(ck["scaler"])
@@ -231,26 +254,35 @@ def train(a, batch):
             with torch.autocast(dev, dtype=torch.float16, enabled=dev == "cuda"):
                 emb = net(x)
             loss = head(emb, y)
+            if STUD_WEIGHT:
+                logits = studs(emb.float()).view(len(y), 2, MAX_STUDS + 1)
+                target = dims[y]
+                loss = loss + STUD_WEIGHT * F.cross_entropy(
+                    logits.reshape(-1, MAX_STUDS + 1), target.reshape(-1), ignore_index=-1)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_([*model.parameters(), *head.parameters()], 1.0)
+            torch.nn.utils.clip_grad_norm_([*model.parameters(), *head.parameters(), *studs.parameters()], 1.0)
             scaler.step(opt)
             scaler.update()
             total += loss.item() * len(y)
         sched.step()
 
         model.eval()
-        right = []
+        right, stud_right = [], []
         with torch.no_grad():
             w = F.normalize(head.weight)
             for x, y in val_dl:
-                right += ((model(x.to(dev)) @ w.T).argmax(1).cpu() == y).tolist()
-        right = np.array(right)
+                emb = model(x.to(dev))
+                right += ((emb @ w.T).argmax(1).cpu() == y).tolist()
+                got = studs(emb.float()).view(len(y), 2, MAX_STUDS + 1).argmax(2).cpu()
+                stud_right += (got == dims[y].cpu()).all(1).tolist()
+        right, stud_right = np.array(right), np.array(stud_right)
         acc = right.mean()
         # Le meilleur modèle se juge sur les découpes de scènes (les rendus seuls sont trop faciles).
         crops_acc = right[val_synth].mean() if val_synth.any() else acc
         print(f"epoch {epoch:3d}  loss {total / len(train_dl.dataset):6.3f}  val top1 {acc:6.1%}"
-              f"  (découpes de scènes {crops_acc:6.1%})", flush=True)
+              f"  (découpes de scènes {crops_acc:6.1%})  tenons justes {stud_right[val_synth].mean():6.1%}",
+              flush=True)
         if crops_acc > best:
             best = crops_acc
             torch.save(model.state_dict(), C.EMBEDDER_PT.with_suffix(".tmp"))
@@ -259,7 +291,7 @@ def train(a, batch):
             torch.save({"classes": classes, "weight": F.normalize(head.weight.detach().float()).cpu()},
                        C.MODELS_DIR / "embedder_head.pt")
         torch.save({"signature": signature, "epoch": epoch, "best": best,
-                    "model": model.state_dict(), "head": head.state_dict(),
+                    "model": model.state_dict(), "head": head.state_dict(), "studs": studs.state_dict(),
                     "opt": opt.state_dict(), "sched": sched.state_dict(),
                     "scaler": scaler.state_dict()}, point.with_suffix(".tmp"))
         os.replace(point.with_suffix(".tmp"), point)
@@ -269,7 +301,7 @@ def train(a, batch):
     model.cpu().load_state_dict(torch.load(C.EMBEDDER_PT, map_location="cpu"))
     model.eval()
     torch.onnx.export(
-        model, (torch.zeros(1, 3, C.IMG_SIZE, C.IMG_SIZE),), str(C.EMBEDDER_ONNX),
+        model, (torch.zeros(1, 3, a.imgsz, a.imgsz),), str(C.EMBEDDER_ONNX),
         input_names=["image"], output_names=["embedding"],
         dynamic_axes={"image": {0: "batch"}, "embedding": {0: "batch"}},
         opset_version=17, dynamo=False,
