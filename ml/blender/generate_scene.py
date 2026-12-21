@@ -331,9 +331,13 @@ def build_assembly(lib, mats, parts, names, rng):
     # Piles trompeuses : la même pièce posée pile dessus (3 plaques = la hauteur d'une brique) ;
     # seuls les fins interstices et la hauteur les distinguent d'une pièce unique.
     twin = rng.random() < 0.4
+    # Souvent de la même couleur : l'interstice est alors le seul indice de la séparation.
+    one_color, color = rng.random() < 0.5, None
     for level in range(rng.randint(2, 3)):
         part = previous if twin and previous else rng.choice(names)
-        obj = build_mesh(lib, mats, parts[part]["ldraw"], pick_color(rng, parts, part))
+        if not (one_color and color and (color[1] in parts[part]["colors"] or twin)):
+            color = pick_color(rng, parts, part)
+        obj = build_mesh(lib, mats, parts[part]["ldraw"], color)
         if obj is None:
             continue
         turn = 0 if twin else (rng.randrange(4) * math.pi / 2 if level else 0)
