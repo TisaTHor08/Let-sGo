@@ -14,15 +14,15 @@ LEGO® est une marque du groupe LEGO, qui ne sponsorise ni n'approuve ce projet.
 <!-- SCORE -->
 ## Avancement de l'entraînement
 
-Mis à jour automatiquement le 21/12/2026 à 13:45 (examen du tour 2).
+Mis à jour automatiquement le 21/12/2026 à 22:01 (examen du tour 3).
 
 | Examen (scènes jamais vues à l'entraînement) | |
 |---|---|
-| Pièces bien identifiées | **74.6%** (objectif 80 %) |
+| Pièces bien identifiées | **77.6%** (objectif 80 %) |
 | Pièces trouvées | 95.8% |
-| Bonne pièce et bonne couleur | 31.0% |
+| Bonne pièce et bonne couleur | 31.6% |
 | Pièces connues | 1000 |
-| Évolution | 41% → 74% → 75% |
+| Évolution | 41% → 74% → 75% → 78% |
 
 Scènes synthétiques, pas de vraies vidéos. Vert : bonne pièce, rouge : trouvée mais mal identifiée, gris : pas trouvée.
 
