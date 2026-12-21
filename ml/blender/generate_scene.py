@@ -330,7 +330,11 @@ def build_assembly(lib, mats, parts, names, rng):
     members, origin, below, previous = [], Vector((0, 0, 0)), None, None
     # Piles trompeuses : la même pièce posée pile dessus (3 plaques = la hauteur d'une brique) ;
     # seuls les fins interstices et la hauteur les distinguent d'une pièce unique.
-    twin = rng.random() < 0.4
+    mode = rng.random()
+    twin = mode < 0.4
+    # Petite sur grande (ex. 2x2 rouge au milieu d'une 4x4 bleue) : vue de haut, deux couleurs
+    # dans le même contour prouvent deux pièces ; le détecteur doit tracer les deux boîtes.
+    inside = 0.4 <= mode < 0.7
     # Souvent de la même couleur : l'interstice est alors le seul indice de la séparation.
     one_color, color = rng.random() < 0.5, None
     for level in range(rng.randint(2, 3)):
@@ -340,14 +344,39 @@ def build_assembly(lib, mats, parts, names, rng):
         obj = build_mesh(lib, mats, parts[part]["ldraw"], color)
         if obj is None:
             continue
-        turn = 0 if twin else (rng.randrange(4) * math.pi / 2 if level else 0)
+        if inside and below:
+            for _ in range(8):  # une pièce plus petite que celle du dessous, dans les deux sens
+                h = Vector(obj["half"])
+                if h.x < below[0] - 1e-3 and h.y < below[1] - 1e-3:
+                    break
+                bpy.data.objects.remove(obj)
+                part = rng.choice(names)
+                if not (one_color and color and color[1] in parts[part]["colors"]):
+                    color = pick_color(rng, parts, part)
+                obj = build_mesh(lib, mats, parts[part]["ldraw"], color)
+                if obj is None:
+                    break
+            else:
+                bpy.data.objects.remove(obj)
+                break
+            if obj is None:
+                break
+        turn = 0 if (twin or inside) else (rng.randrange(4) * math.pi / 2 if level else 0)
         half = Vector(obj["half"])
         hx, hy = (half.y, half.x) if round(turn / (math.pi / 2)) % 2 else (half.x, half.y)
         if below:
             bx, by = below
             # bord gauche de la pièce posée aligné sur un tenon de celle du dessous
-            kx = 0 if twin else rng.randint(-(round(2 * hx / stud) - 1), round(2 * bx / stud) - 1)
-            ky = 0 if twin else rng.randint(-(round(2 * hy / stud) - 1), round(2 * by / stud) - 1)
+            if twin:
+                kx = ky = 0
+            elif inside:  # entièrement posée sur celle du dessous, souvent au centre
+                free_x, free_y = round((2 * bx - 2 * hx) / stud), round((2 * by - 2 * hy) / stud)
+                centered = rng.random() < 0.5
+                kx = free_x // 2 if centered else rng.randint(0, max(0, free_x))
+                ky = free_y // 2 if centered else rng.randint(0, max(0, free_y))
+            else:
+                kx = rng.randint(-(round(2 * hx / stud) - 1), round(2 * bx / stud) - 1)
+                ky = rng.randint(-(round(2 * hy / stud) - 1), round(2 * by / stud) - 1)
             origin = origin + Vector((-bx + hx + kx * stud, -by + hy + ky * stud, obj["height"]))
         rot = Matrix.Rotation(turn, 4, "Z")
         local = Matrix.Translation(origin + rot @ Vector(obj["center"])) @ rot
