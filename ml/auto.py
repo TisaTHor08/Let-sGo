@@ -127,7 +127,7 @@ class Settings:
         else:
             # Scènes chargées et tirage équilibré : chaque pièce doit être vue souvent
             # « comme à la caméra », sinon l'encodeur n'apprend que les rendus propres.
-            self.scene = [*common, "--min-objects", 40, "--max-objects", 65, "--balanced", 0.7]
+            self.scene = [*common, "--min-objects", 40, "--max-objects", 65, "--balanced", 0.7, "--stacks", "2,5"]
             self.bench = [*common, "--frames", 12]
             self.hard = [*common, "--hard", "--min-objects", 24, "--max-objects", 32]
             self.refs = [*common, "--views", 24]

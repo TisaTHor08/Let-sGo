@@ -25,9 +25,12 @@ def cut(job):
         return
     image = cv2.imdecode(np.fromfile(str(image_path), np.uint8), cv2.IMREAD_COLOR)
     H, W = image.shape[:2]
+    piles = C.SCENES_DIR / "assembled" / f"{stem.rsplit('_f', 1)[0]}.json"
+    piled = set(json.loads(piles.read_text(encoding="utf-8"))) if piles.exists() else set()
     for inst, part, _, x0, y0, x1, y1 in json.loads(meta_path.read_text(encoding="utf-8")):
         if min((x1 - x0) * W, (y1 - y0) * H) >= MIN_SIDE:
-            write_jpg(out / part / f"{stem}_{inst}.jpg",
+            # « _pile » : pièce clipsée sur ou sous une autre (interstices, hauteur à lire).
+            write_jpg(out / part / f"{stem}_{inst}{'_pile' if inst in piled else ''}.jpg",
                       square_crop(image, (x0 * W, y0 * H, x1 * W, y1 * H)), bgr=True)
 
 

@@ -162,13 +162,11 @@ class Scanner:
     @staticmethod
     def stud_logp(studs, vecs):
         """log P(dimensions en tenons de chaque pièce | découpes), moyenné sur les vues."""
-        n = int(studs["max_studs"]) + 1
-        logits = (vecs @ studs["weight"].T + studs["bias"]).reshape(len(vecs), 2, n)
+        n, dims = int(studs["max_studs"]) + 1, studs["dims"]
+        logits = (vecs @ studs["weight"].T + studs["bias"]).reshape(len(vecs), dims.shape[1], n)
         logits -= logits.max(2, keepdims=True)
         logp = (logits - np.log(np.exp(logits).sum(2, keepdims=True))).mean(0)
-        dims = studs["dims"]
-        known = dims[:, 0] >= 0
-        return np.where(known, logp[0, dims[:, 0].clip(0)] + logp[1, dims[:, 1].clip(0)], 0.0)
+        return sum(np.where(dims[:, d] >= 0, logp[d, dims[:, d].clip(0)], 0.0) for d in range(dims.shape[1]))
 
     def candidates(self, crops, stud_mix=None, rerank=True):
         """[(pièce, score)] du meilleur au moins bon, sur toutes les vues d'une même pièce."""

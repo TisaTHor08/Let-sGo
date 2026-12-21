@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
 
 LDU_MM = 0.4
-SIZES = C.DATA_DIR / "part_sizes.json"
+SIZES = C.DATA_DIR / "part_sizes_v2.json"  # [longueur, largeur, épaisseur (mm), hauteur en plaques]
 
 
 def library():
@@ -30,8 +30,12 @@ def compute():
         if not tris:
             continue
         pts = np.array([p for _, tri in tris for p in tri], np.float32)
-        out[part] = sorted((pts.max(0) - pts.min(0)) * LDU_MM, reverse=True)
-        out[part] = [round(float(v), 1) for v in out[part]]
+        extent = pts.max(0) - pts.min(0)
+        dims = [round(float(v), 1) for v in sorted(extent * LDU_MM, reverse=True)]
+        # Hauteur en épaisseurs de plaque (axe Y de LDraw, 8 LDU par plaque, tenons compris) :
+        # 1 plaque ou tuile, 3 pour une brique ; c'est elle qui trahit 3 plaques clipsées.
+        plates = int(min(16, max(1, (float(extent[1]) + 2) // 8)))
+        out[part] = [*dims, plates]
     SIZES.write_text(json.dumps(out), encoding="utf-8")
     return out
 
@@ -43,5 +47,5 @@ def load():
 if __name__ == "__main__":
     sizes = compute()
     print(f"{len(sizes)} pièces mesurées -> {SIZES}")
-    for p in ("3005", "3023", "3001", "3708", "3737", "2445", "91988"):
+    for p in ("3005", "3023", "3001", "3708", "3737", "2445", "91988", "3068b", "3004", "3710"):
         print(p, sizes.get(p))

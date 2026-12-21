@@ -168,10 +168,11 @@ def stud_dims(classes):
     out = []
     for part in classes:
         if part in sizes:
-            a, b, _ = sizes[part]
-            out.append([min(MAX_STUDS, max(1, round(a / STUD_MM))), min(MAX_STUDS, max(1, round(b / STUD_MM)))])
+            a, b = sizes[part][:2]
+            dims = [min(MAX_STUDS, max(1, round(a / STUD_MM))), min(MAX_STUDS, max(1, round(b / STUD_MM)))]
+            out.append(dims + ([sizes[part][3]] if len(sizes[part]) > 3 else [-1]))
         else:
-            out.append([-1, -1])
+            out.append([-1, -1, -1])
     return torch.tensor(out)  # découpes de scènes par pièce et par epoch, retirées à chaque epoch
 
 
@@ -202,8 +203,10 @@ def train(a, batch):
         for label, train, synth, hard, real in per_part:
             if len(synth) > SYNTH_PER_EPOCH:
                 synth = rng.sample(synth, SYNTH_PER_EPOCH)
-            # Les erreurs repassent 3 fois de plus ; les photos réelles, rares, sont répétées.
-            items += [(p, label) for p in [*train, *synth, *hard * 3, *real * 4]]
+            # Les erreurs repassent 3 fois de plus, les pièces clipsées 2 fois ; les photos réelles,
+            # rares, sont répétées.
+            piled = [p for p in synth if p.stem.endswith("_pile")]
+            items += [(p, label) for p in [*train, *synth, *hard * 3, *piled * 2, *real * 4]]
         return items
 
     print(f"{len(classes)} pièces, {len(epoch_items(1))} images train par epoch, {len(val_items)} val "
@@ -230,7 +233,8 @@ def train(a, batch):
     # Tâche annexe : prédire longueur et largeur en tenons depuis la découpe. La découpe carrée
     # efface la taille réelle ; le modèle doit compter les tenons pour départager 1x10 et 1x12.
     dims = stud_dims(classes).to(dev)
-    studs = torch.nn.Linear(model.backbone.num_features, 2 * (MAX_STUDS + 1)).to(dev)
+    # Longueur et largeur en tenons, hauteur en épaisseurs de plaque.
+    studs = torch.nn.Linear(model.backbone.num_features, dims.shape[1] * (MAX_STUDS + 1)).to(dev)
     out = paths(a.role)
     if a.init and a.role == "rerank":
         # Le second étage part des directions de pièces de l'encodeur : ses sosies ont un sens d'emblée.
@@ -320,7 +324,7 @@ def train(a, batch):
             if a.hard_k:
                 loss = loss + a.hard_weight * head.hard(emb, y, a.hard_k)
             if STUD_WEIGHT:
-                logits = studs(emb.float()).view(len(y), 2, MAX_STUDS + 1)
+                logits = studs(emb.float()).view(len(y), dims.shape[1], MAX_STUDS + 1)
                 target = dims[y]
                 loss = loss + STUD_WEIGHT * F.cross_entropy(
                     logits.reshape(-1, MAX_STUDS + 1), target.reshape(-1), ignore_index=-1)
@@ -339,7 +343,7 @@ def train(a, batch):
             for x, y in val_dl:
                 emb = model(x.to(dev))
                 right += ((emb @ w.T).argmax(1).cpu() == y).tolist()
-                got = studs(emb.float()).view(len(y), 2, MAX_STUDS + 1).argmax(2).cpu()
+                got = studs(emb.float()).view(len(y), dims.shape[1], MAX_STUDS + 1).argmax(2).cpu()
                 stud_right += (got == dims[y].cpu()).all(1).tolist()
         right, stud_right = np.array(right), np.array(stud_right)
         acc = right.mean()

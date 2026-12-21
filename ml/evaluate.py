@@ -58,10 +58,13 @@ def mirror_twins(parts, a, b):
 def exam():
     scanner = Scanner()
     total = correct = found = colors = false_tracks = tolerated = 0
+    piles = Counter()  # pièces clipsées dans une pile : total, trouvées, justes
     for name, frames in scenes(C.BENCH_DIR).items():
         images = [read_image(p) for p, _ in frames]
         H, W = images[0].shape[:2]
         result = scanner.scan(images, conf=0.25, min_hits=min(3, len(images)))
+        side = C.BENCH_DIR / "assembled" / f"{name}.json"
+        piled = set(json.loads(side.read_text(encoding="utf-8"))) if side.exists() else set()
         truth, seen = {}, Counter()
         votes = Counter()
         for f, (_, meta) in enumerate(frames):
@@ -83,23 +86,33 @@ def exam():
                 found += 1
                 ok = same_shape(scanner.parts, truth[inst][0], t["part"])
                 correct += ok
+                if inst in piled:
+                    piles["found"] += 1
+                    piles["correct"] += ok
                 # Indulgence : jumeaux miroir vus trop petits sur toutes les images de la vidéo.
                 biggest = max(max(b[2] - b[0], b[3] - b[1]) for b in t["boxes"].values())
                 tolerated += (not ok and biggest < TWIN_MAX_PX
                               and mirror_twins(scanner.parts, truth[inst][0], t["part"]))
                 colors += ok and str(t["color_id"]) == truth[inst][1]
         total += sum(1 for i in truth if seen[i] >= 3)
+        piles["total"] += sum(1 for i in truth if seen[i] >= 3 and i in piled)
         false_tracks += len(result["tracks"]) - len(used_t)
         print(f"  {name} : {correct}/{total} justes jusqu'ici", flush=True)
     n = max(total, 1)
     report = {"pieces": total, "score": correct / n, "found": found / n,
               "color": colors / n, "false_tracks": false_tracks,
               "tolerant": (correct + tolerated) / n}
+    if piles["total"]:
+        report["piles"] = {"pieces": piles["total"], "score": piles["correct"] / piles["total"],
+                           "found": piles["found"] / piles["total"]}
     EVAL.write_text(json.dumps(report), encoding="utf-8")
     print(f"EXAMEN : {report['score']:.1%} de pièces justes ({correct}/{total}), "
           f"{report['found']:.1%} trouvées, {report['color']:.1%} justes avec la couleur, "
           f"{false_tracks} détection(s) en trop ; {report['tolerant']:.1%} en acceptant les jumeaux "
           f"miroir trop petits pour être départagés")
+    if piles["total"]:
+        print(f"  dont pièces clipsées : {report['piles']['score']:.1%} justes, {report['piles']['found']:.1%} "
+              f"trouvées ({piles['total']} pièces)")
 
 
 def mistakes(limit=20000):

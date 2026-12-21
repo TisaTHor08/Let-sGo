@@ -327,24 +327,29 @@ STACKABLE = re.compile(r"^(Brick|Plate|Tile) +(\d+) x +(\d+)( with Groove)?$")
 def build_assembly(lib, mats, parts, names, rng):
     """2 à 3 briques/plaques clipsées tenon sur tenon (grille de 20 LDU)."""
     stud = 20 * LDU
-    members, origin, below = [], Vector((0, 0, 0)), None
+    members, origin, below, previous = [], Vector((0, 0, 0)), None, None
+    # Piles trompeuses : la même pièce posée pile dessus (3 plaques = la hauteur d'une brique) ;
+    # seuls les fins interstices et la hauteur les distinguent d'une pièce unique.
+    twin = rng.random() < 0.4
     for level in range(rng.randint(2, 3)):
-        part = rng.choice(names)
+        part = previous if twin and previous else rng.choice(names)
         obj = build_mesh(lib, mats, parts[part]["ldraw"], pick_color(rng, parts, part))
         if obj is None:
             continue
-        turn = rng.randrange(4) * math.pi / 2 if level else 0
+        turn = 0 if twin else (rng.randrange(4) * math.pi / 2 if level else 0)
         half = Vector(obj["half"])
         hx, hy = (half.y, half.x) if round(turn / (math.pi / 2)) % 2 else (half.x, half.y)
         if below:
             bx, by = below
             # bord gauche de la pièce posée aligné sur un tenon de celle du dessous
-            kx = rng.randint(-(round(2 * hx / stud) - 1), round(2 * bx / stud) - 1)
-            ky = rng.randint(-(round(2 * hy / stud) - 1), round(2 * by / stud) - 1)
+            kx = 0 if twin else rng.randint(-(round(2 * hx / stud) - 1), round(2 * bx / stud) - 1)
+            ky = 0 if twin else rng.randint(-(round(2 * hy / stud) - 1), round(2 * by / stud) - 1)
             origin = origin + Vector((-bx + hx + kx * stud, -by + hy + ky * stud, obj["height"]))
         rot = Matrix.Rotation(turn, 4, "Z")
         local = Matrix.Translation(origin + rot @ Vector(obj["center"])) @ rot
         obj["part"] = part
+        obj["assembled"] = 1
+        previous = part
         members.append((obj, local))
         below = (hx, hy)
         if parts[part]["name"].startswith("Tile"):
@@ -489,7 +494,8 @@ def run_scenes(a, lib, palette, body_colors, parts):
         table = add_table(rng)
         assemblies = []
         if stackable:
-            for _ in range(rng.randint(4, 6) if a.hard else rng.choice([0, 1, 1, 2, 3])):
+            stacks = (4, 6) if a.hard else (tuple(map(int, a.stacks.split(","))) if a.stacks else None)
+            for _ in range(rng.randint(*stacks) if stacks else rng.choice([0, 1, 1, 2, 3])):
                 members = build_assembly(lib, mats, parts, stackable, rng)
                 if members:
                     assemblies.append(members)
@@ -530,6 +536,11 @@ def run_scenes(a, lib, palette, body_colors, parts):
                     obj.matrix_world = matrix @ local
                     objects.append(obj)
             bpy.data.objects.remove(proxy)
+        # Pièces clipsées dans une pile : revues plus souvent à l'entraînement, mesurées à part à l'examen.
+        piles = meta_dir.parent.parent / "assembled"
+        piles.mkdir(parents=True, exist_ok=True)
+        (piles / f"s{idx:06d}.json").write_text(json.dumps(
+            [objects.index(o) for o in objects if o.get("assembled")]), encoding="utf-8")
         cam = add_camera_and_lights(rng)
         path = camera_path(rng)
         for f in range(a.frames):
@@ -619,6 +630,7 @@ def main():
     ap.add_argument("--device", choices=["auto", "gpu", "cpu"], default="auto")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--root", help="dossier de sortie des scènes (examen, scène difficile)")
+    ap.add_argument("--stacks", help="nombre de piles clipsées par scène, « min,max » (défaut : 0 à 3)")
     ap.add_argument("--hard", action="store_true", help="scène chargée, translucides, assemblages")
     ap.add_argument("--balanced", type=float, default=0.0,
                     help="part des pièces tirées en faisant le tour du catalogue (les rares aussi)")
