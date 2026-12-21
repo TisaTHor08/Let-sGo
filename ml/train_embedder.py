@@ -6,6 +6,7 @@ import json
 import math
 import os
 import random
+from pathlib import Path
 
 os.environ.setdefault("NO_ALBUMENTATIONS_UPDATE", "1")
 
@@ -233,7 +234,8 @@ def train(a, batch):
     out = paths(a.role)
     if a.init and a.role == "rerank":
         # Le second étage part des directions de pièces de l'encodeur : ses sosies ont un sens d'emblée.
-        first = torch.load(C.MODELS_DIR / "embedder_head.pt", map_location="cpu")
+        source = Path(a.init).with_name("embedder_head.pt")
+        first = torch.load(source if source.exists() else C.MODELS_DIR / "embedder_head.pt", map_location="cpu")
         if first["classes"] == classes:
             head.weight.data.copy_(first["weight"].to(dev))
             if "studs" in first:
