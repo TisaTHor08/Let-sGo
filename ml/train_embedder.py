@@ -85,7 +85,7 @@ class Normalized(torch.nn.Module):
 
 
 def create_backbone(name):
-    kwargs = {"img_size": C.IMG_SIZE} if name == "dinov2" else {}
+    kwargs = {"img_size": C.IMG_SIZE} if name.startswith("dinov2") else {}
     return timm.create_model(C.BACKBONES[name], pretrained=True, num_classes=0, **kwargs)
 
 
@@ -117,8 +117,11 @@ def main():
         print(f"Mémoire vidéo insuffisante : nouveau lot de {batch}", flush=True)
 
 
+SYNTH_PER_EPOCH = 150  # découpes de scènes par pièce et par epoch, retirées à chaque epoch
+
+
 def train(a, batch):
-    train_items, val_items, classes = [], [], []
+    per_part, val_items, val_synth, classes = [], [], [], []
     pick = random.Random(0)
     wrong = set(json.loads(C.MISTAKES.read_text(encoding="utf-8"))) if C.MISTAKES.exists() else set()
     for part, renders, synth, real in C.part_images():
@@ -129,21 +132,38 @@ def train(a, batch):
         if a.views and len(train) > a.views:
             train = pick.sample(train, a.views)
         hard = [p for p in synth if str(p) in wrong]
-        if len(synth) > 30:
-            synth = pick.sample(synth, 30)
-        # Les erreurs repassent 3 fois de plus ; les photos réelles, rares, sont répétées.
-        train_items += [(p, label) for p in [*train, *synth, *hard * 3, *real * 4]]
-        val_items += [(p, label) for p in [*val, *sorted((C.SYNTH_VAL / part).glob("*.jpg"))[:8]]]
+        per_part.append((label, train, synth, hard, real))
+        synth_val = sorted((C.SYNTH_VAL / part).glob("*.jpg"))[:8]
+        val_items += [(p, label) for p in [*val, *synth_val]]
+        val_synth += [False] * len(val) + [True] * len(synth_val)
     if len(classes) < 2:
         raise SystemExit("Pas assez de rendus. Lance d'abord `brick.py generate refs`.")
-    print(f"{len(classes)} pièces, {len(train_items)} images train, {len(val_items)} val")
+    val_synth = np.array(val_synth)
+
+    def epoch_items(epoch):
+        """Un nouveau tirage de découpes à chaque epoch : toute la variété finit par passer."""
+        rng = random.Random(epoch)
+        items = []
+        for label, train, synth, hard, real in per_part:
+            if len(synth) > SYNTH_PER_EPOCH:
+                synth = rng.sample(synth, SYNTH_PER_EPOCH)
+            # Les erreurs repassent 3 fois de plus ; les photos réelles, rares, sont répétées.
+            items += [(p, label) for p in [*train, *synth, *hard * 3, *real * 4]]
+        return items
+
+    print(f"{len(classes)} pièces, {len(epoch_items(1))} images train par epoch, {len(val_items)} val "
+          f"(dont {val_synth.sum()} découpes de scènes)")
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.backends.cudnn.benchmark = True
     torch.set_float32_matmul_precision("high")
     model = Normalized(create_backbone(a.backbone)).to(dev)
     if a.init:
-        model.load_state_dict(torch.load(a.init, map_location=dev))
+        saved_as = C.EMBEDDER_BACKBONE.read_text().strip() if C.EMBEDDER_BACKBONE.exists() else "dinov2"
+        if saved_as == a.backbone:
+            model.load_state_dict(torch.load(a.init, map_location=dev))
+        else:
+            print(f"Encodeur de départ en {saved_as}, pas en {a.backbone} : départ des poids préentraînés", flush=True)
     head = ArcFace(model.backbone.num_features, len(classes)).to(dev)
     net = torch.nn.DataParallel(model) if torch.cuda.device_count() > 1 else model
     scale = math.sqrt(batch / 64) if a.batch == 0 else 1.0  # pas d'apprentissage adapté au lot
@@ -156,8 +176,11 @@ def train(a, batch):
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.epochs)
     scaler = torch.amp.GradScaler(enabled=dev == "cuda")
     kw = dict(batch_size=batch, pin_memory=dev == "cuda")
-    train_dl = DataLoader(Refs(train_items, True), shuffle=True, num_workers=a.workers,
-                          persistent_workers=a.workers > 0, **kw)
+
+    def loader(epoch):
+        return DataLoader(Refs(epoch_items(epoch), True), shuffle=True, num_workers=a.workers, **kw)
+
+    train_dl = loader(1)
     # Validation : peu de chargeurs, libérés après chaque passe (chacun coûte ~1,5 Go de mémoire).
     val_dl = DataLoader(Refs(val_items, False), num_workers=min(a.workers, 4), **kw)
 
@@ -179,7 +202,7 @@ def train(a, batch):
     C.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     C.RUNS_DIR.mkdir(parents=True, exist_ok=True)
     point = C.RUNS_DIR / f"{a.name}_resume.pt"
-    signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs}
+    signature = {"classes": classes, "backbone": a.backbone, "epochs": a.epochs, "per_epoch": SYNTH_PER_EPOCH}
     if point.exists():
         ck = torch.load(point, map_location="cpu", weights_only=False)
         if ck["signature"] == signature:
@@ -191,6 +214,9 @@ def train(a, batch):
             best, start = ck["best"], ck["epoch"] + 1
             print(f"Reprise de l'entraînement de l'encodeur à l'epoch {start}/{a.epochs}", flush=True)
     for epoch in range(start, a.epochs + 1):
+        if epoch > 1:
+            train_dl = loader(epoch)
+            every = max(1, len(train_dl) // a.snapshots) if a.snapshots else 0
         model.train()
         total = 0.0
         for step, (x, y) in enumerate(train_dl):
@@ -214,17 +240,24 @@ def train(a, batch):
         sched.step()
 
         model.eval()
-        hits = 0
+        right = []
         with torch.no_grad():
             w = F.normalize(head.weight)
             for x, y in val_dl:
-                hits += ((model(x.to(dev)) @ w.T).argmax(1).cpu() == y).sum().item()
-        acc = hits / len(val_items)
-        print(f"epoch {epoch:3d}  loss {total / len(train_items):6.3f}  val top1 {acc:6.1%}", flush=True)
-        if acc > best:
-            best = acc
+                right += ((model(x.to(dev)) @ w.T).argmax(1).cpu() == y).tolist()
+        right = np.array(right)
+        acc = right.mean()
+        # Le meilleur modèle se juge sur les découpes de scènes (les rendus seuls sont trop faciles).
+        crops_acc = right[val_synth].mean() if val_synth.any() else acc
+        print(f"epoch {epoch:3d}  loss {total / len(train_dl.dataset):6.3f}  val top1 {acc:6.1%}"
+              f"  (découpes de scènes {crops_acc:6.1%})", flush=True)
+        if crops_acc > best:
+            best = crops_acc
             torch.save(model.state_dict(), C.EMBEDDER_PT.with_suffix(".tmp"))
             os.replace(C.EMBEDDER_PT.with_suffix(".tmp"), C.EMBEDDER_PT)
+            C.EMBEDDER_BACKBONE.write_text(a.backbone)
+            torch.save({"classes": classes, "weight": F.normalize(head.weight.detach().float()).cpu()},
+                       C.MODELS_DIR / "embedder_head.pt")
         torch.save({"signature": signature, "epoch": epoch, "best": best,
                     "model": model.state_dict(), "head": head.state_dict(),
                     "opt": opt.state_dict(), "sched": sched.state_dict(),
@@ -241,7 +274,11 @@ def train(a, batch):
         dynamic_axes={"image": {0: "batch"}, "embedding": {0: "batch"}},
         opset_version=17, dynamo=False,
     )
-    print(f"Encodeur exporté : {C.EMBEDDER_ONNX} (meilleur val top1 {best:.1%})")
+    # Classifieur de la tête ArcFace : une direction par pièce, utilisée par le scan.
+    saved = torch.load(C.MODELS_DIR / "embedder_head.pt", map_location="cpu")
+    np.save(C.HEAD_FILE, saved["weight"].numpy().astype(np.float32))
+    C.HEAD_META.write_text(json.dumps(saved["classes"]), encoding="utf-8")
+    print(f"Encodeur exporté : {C.EMBEDDER_ONNX} (meilleur val top1 {best:.1%} sur les découpes de scènes)")
     print("Pense à (re)construire l'index : `brick.py index`")
 
 

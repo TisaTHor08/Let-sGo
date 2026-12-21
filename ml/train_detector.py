@@ -27,7 +27,7 @@ def resumable(path, epochs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", default="yolo11s", choices=["yolo11n", "yolo11s"])
+    ap.add_argument("--model", default="yolo11s", choices=["yolo11n", "yolo11s", "yolo11m"])
     ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--batch", type=float, default=0, help="0 = remplit 80 %% de la mémoire vidéo")
     ap.add_argument("--imgsz", type=int, default=768)
@@ -76,7 +76,8 @@ def main():
                         augmentations=augmentations)
         elif not point.exists() or torch.load(
                 point, map_location="cpu", weights_only=False).get("epoch", -1) < a.epochs - 1:
-            model = YOLO(a.init or str(C.WEIGHTS_DIR / f"{a.model}.pt"))
+            start = C.WEIGHTS_DIR / f"{a.model}.pt"
+            model = YOLO(a.init or (str(start) if start.exists() else f"{a.model}.pt"))
             model.add_callback("on_model_save", keep_resume_point)
             model.train(
                 data=str(data), epochs=a.epochs, batch=batch, imgsz=a.imgsz,

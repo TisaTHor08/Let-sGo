@@ -25,7 +25,7 @@ REPO = os.environ.get("BRICK_REPO", "TisaTHor08/Let-sGo")
 TAG = os.environ.get("BRICK_TAG", "modeles")
 BASE_URL = f"https://github.com/{REPO}/releases/download/{TAG}"
 MODEL_FILES = ["detector.onnx", "detector.pt", "embedder.onnx", "embedder.pt",
-               "parts.usearch", "parts.index.json"]
+               "parts.usearch", "parts.index.json", "parts.head.npy", "parts.head.json"]
 
 
 def gh_exe():

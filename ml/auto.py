@@ -134,8 +134,9 @@ class Settings:
             self.scenes, self.extra, self.bench_scenes = 800, 600, 30
             self.detector = []
             self.detector_more = ["--epochs", 10]
-            self.embedder = ["--snapshots", 10, "--workers", 8]
-            self.epochs, self.more_epochs = 30, 6
+            # DINOv2-base : 4 fois plus de paramètres que la version small, plafonnée vers 67 %.
+            self.embedder = ["--backbone", "dinov2b", "--batch", 96, "--snapshots", 10, "--workers", 8]
+            self.epochs, self.more_epochs = 12, 4
         self.pieces = pieces
         self.n_refs = min(pieces or 10**9,
                           sum(1 for v in C.load_manifest()["parts"].values() if v.get("ldraw")))

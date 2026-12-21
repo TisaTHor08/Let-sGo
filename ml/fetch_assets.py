@@ -241,7 +241,7 @@ def build_manifest():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--detector", default="yolo11s", choices=["yolo11n", "yolo11s"])
+    ap.add_argument("--detector", default="yolo11s", choices=["yolo11n", "yolo11s", "yolo11m"])
     ap.add_argument("--backbone", default="dinov2", choices=list(C.BACKBONES))
     ap.add_argument("--skip-blender", action="store_true")
     ap.add_argument("--skip-weights", action="store_true")

@@ -2,6 +2,7 @@
 import argparse
 import json
 import sqlite3
+from pathlib import Path
 from collections import Counter, defaultdict
 
 import cv2
@@ -73,7 +74,8 @@ class ColorMatcher:
         return int(self.ids[k]), self.names[k]
 
 
-CROP_VERSION = 2  # à augmenter quand la découpe change : les découpes sont refaites
+CROP_VERSION = 3
+HEAD_MIX = 1.0  # part du classifieur appris (le reste : l'index). Mesuré sur l'examen : 76,8 % seul, 73,4 % à 0,7, 65,6 % index seul
 
 
 def square_crop(img, box, pad=0.15, focus=True):
@@ -140,17 +142,32 @@ class Scanner:
         self.labels = json.loads(C.INDEX_META.read_text(encoding="utf-8"))
         self.index = Index(ndim=self.embedder.get_outputs()[0].shape[1], metric="cos")
         self.index.load(C.INDEX_FILE.read_bytes())
+        # Classifieur appris (plus fiable que les plus proches voisins sur des pièces en vrac) ;
+        # l'index garde les pièces ajoutées et les corrections faites depuis le dernier entraînement.
+        self.head, self.head_labels = None, []
+        if C.HEAD_FILE.exists() and C.HEAD_META.exists():
+            self.head = np.load(C.HEAD_FILE)
+            self.head_labels = json.loads(C.HEAD_META.read_text(encoding="utf-8"))
 
-    def classify(self, crops):
+    def classify(self, crops, mix=None):
+        """mix : part du classifieur dans le score (le reste : l'index). None = HEAD_MIX."""
+        mix = HEAD_MIX if mix is None else mix
+        vecs = embed(self.embedder, crops)
         votes = defaultdict(float)
-        for vec in embed(self.embedder, crops):
-            res = self.index.search(vec, 10)
-            best = {}
-            for key, dist in zip(res.keys, res.distances):
-                label = self.labels[int(key)]
-                best[label] = max(best.get(label, 0.0), 1 - float(dist))
-            for label, sim in best.items():
-                votes[label] += sim / len(crops)
+        if self.head is not None and mix > 0:
+            sims = (vecs @ self.head.T).mean(0)
+            for k in np.argsort(-sims)[:10]:
+                votes[self.head_labels[k]] += mix * float(sims[k])
+        if mix < 1 or self.head is None:
+            share = 1.0 if self.head is None else 1 - mix
+            for vec in vecs:
+                res = self.index.search(vec, 10)
+                best = {}
+                for key, dist in zip(res.keys, res.distances):
+                    label = self.labels[int(key)]
+                    best[label] = max(best.get(label, 0.0), 1 - float(dist))
+                for label, sim in best.items():
+                    votes[label] += share * sim / len(crops)
         return max(votes.items(), key=lambda kv: kv[1])
 
     def scan(self, video, fps=6, max_frames=30, conf=0.25, min_hits=3,
@@ -168,7 +185,7 @@ class Scanner:
         tracks = defaultdict(list)
         for i, frame in enumerate(frames):
             report(5 + int(55 * i / len(frames)), f"Détection : image {i + 1}/{len(frames)}", None)
-            r = detector.track(frame, persist=True, tracker="bytetrack.yaml",
+            r = detector.track(frame, persist=True, tracker=str(Path(__file__).with_name("tracker.yaml")),
                                conf=conf, verbose=False)[0]
             if r.boxes.id is None:
                 continue

@@ -12,7 +12,7 @@ import shutil
 
 from scan import CROP_VERSION, square_crop, write_jpg
 
-PER_PART = 60
+PER_PART = 450  # ~50 apparitions distinctes (9 angles chacune) par pièce
 MIN_SIDE = 14  # pixels : en dessous, rien à apprendre
 
 

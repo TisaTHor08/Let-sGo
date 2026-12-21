@@ -27,8 +27,11 @@ REAL_FRAMES = REAL_DIR / "frames"
 DETECTOR_ONNX = MODELS_DIR / "detector.onnx"
 EMBEDDER_PT = MODELS_DIR / "embedder.pt"
 EMBEDDER_ONNX = MODELS_DIR / "embedder.onnx"
+EMBEDDER_BACKBONE = MODELS_DIR / "embedder.backbone"  # architecture de embedder.pt
 INDEX_FILE = MODELS_DIR / "parts.usearch"
 INDEX_META = MODELS_DIR / "parts.index.json"
+HEAD_FILE = MODELS_DIR / "parts.head.npy"     # classifieur : une direction par pièce apprise
+HEAD_META = MODELS_DIR / "parts.head.json"
 
 MANIFEST_VERSION = 2
 GEN_VERSION = 2  # à augmenter quand le contenu des scènes change : elles sont alors régénérées
@@ -42,6 +45,7 @@ MISTAKES = DATA_DIR / "mistakes.json"
 
 BACKBONES = {
     "dinov2": "vit_small_patch14_dinov2.lvd142m",
+    "dinov2b": "vit_base_patch14_dinov2.lvd142m",
     "convnext": "convnext_tiny.fb_in22k",
 }
 IMG_SIZE = 224
