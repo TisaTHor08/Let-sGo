@@ -227,7 +227,8 @@ def improve(s, target, max_rounds):
         if s.rerank:
             step("rerank", lambda: run([*s.rerank, "--name", f"rerank_r{r}", "--init", C.EMBEDDER_PT]))
         step("balance", lambda: run(["evaluate", "balance"]))
-        if last["found"] < 0.99 or r % 3 == 0:  # objectif : 99 % des pièces trouvées
+        # Priorité à la justesse de ce qui est vu : le détecteur n'est réentraîné qu'un tour sur trois.
+        if r % 3 == 0:
             step("detector", lambda: run(["train", "detector", *s.detector_more, "--name", f"detector_r{r}",
                                           "--init", C.MODELS_DIR / "detector.pt"]))
         # Travail fini : l'examen de ce tour peut avoir lieu.

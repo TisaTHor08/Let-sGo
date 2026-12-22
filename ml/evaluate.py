@@ -142,7 +142,9 @@ def exam():
     n = max(total, 1)
     report = {"pieces": total, "score": correct / n, "found": found / n,
               "color": colors / n, "false_tracks": false_tracks,
-              "tolerant": (correct + tolerated) / n}
+              "tolerant": (correct + tolerated) / n,
+              # Priorité : ce qui est annoncé doit être juste (les pièces manquées se rattrapent).
+              "precision": correct / max(found + false_tracks, 1)}
 
     def stats(group):
         k = max(len(group), 1)
@@ -166,6 +168,8 @@ def exam():
           f"{report['found']:.1%} trouvées, {report['color']:.1%} justes avec la couleur, "
           f"{false_tracks} détection(s) en trop ; {report['tolerant']:.1%} en acceptant les jumeaux "
           f"miroir trop petits pour être départagés")
+    print(f"  Précision : {report['precision']:.1%} des pièces annoncées sont justes "
+          f"({correct}/{found + false_tracks})")
     print("  Erreurs : " + ", ".join(f"{c} {v:.1%}" for c, v in report["causes"].items()))
     for title, key in (("Recouvrement", "by_cover"), ("Taille", "by_size")):
         print(f"  {title} : " + " ; ".join(f"{label} ({v['share']:.0%}) {v['score']:.1%} justes, "

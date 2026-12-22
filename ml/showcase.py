@@ -94,6 +94,8 @@ def update():
         "| Examen (scènes jamais vues à l'entraînement) | |",
         "|---|---|",
         f"| Pièces bien identifiées | **{report.get('score', 0):.1%}** (objectif 80 %) |",
+        *([f"| Parmi les pièces annoncées, justes (priorité) | **{report['precision']:.1%}** |"]
+          if "precision" in report else []),
         f"| Pièces trouvées | {report.get('found', 0):.1%} |",
         f"| Bonne pièce et bonne couleur | {report.get('color', 0):.1%} |",
         *([f"| Erreurs : non trouvées / boîtes du suivi / reconnaissance | "
