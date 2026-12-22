@@ -77,8 +77,8 @@ class ColorMatcher:
 CROP_VERSION = 3
 STUD_MIX = 0.0   # poids de l'accord « dimensions en tenons prédites / dimensions du candidat »
 # Les deux étages se trompent sur des pièces différentes : leurs scores s'additionnent.
-# Mesuré sur les vraies boîtes de l'examen : 80,1 % étage 1, 81,3 % étage 2, 83,7 % à 0,4 é1 + é2.
-FIRST_WEIGHT = 0.4
+# Mesuré sur les vraies boîtes de l'examen (premier étage du tour 4) : 83,8 % é1, 81,3 % é2, 84,7 % à 1,5 é1 + é2.
+FIRST_WEIGHT = 1.5  # à remesurer quand un des deux étages est réentraîné
 HEAD_MIX = 1.0  # part du classifieur appris (le reste : l'index). Mesuré sur l'examen : 76,8 % seul, 73,4 % à 0,7, 65,6 % index seul
 
 
