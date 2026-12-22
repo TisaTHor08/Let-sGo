@@ -82,6 +82,27 @@ FIRST_WEIGHT = 1.5  # à remesurer quand un des deux étages est réentraîné
 HEAD_MIX = 1.0  # part du classifieur appris (le reste : l'index). Mesuré sur l'examen : 76,8 % seul, 73,4 % à 0,7, 65,6 % index seul
 
 
+# Vues gardées par piste. Mesuré à l'examen : 5 plus grandes 78,0 %, 5 plus sûres 78,3 %,
+# toutes (12) 78,9 % : les plus grandes boîtes débordent souvent sur une voisine, le vote de
+# toutes les vues les compense. Plafond pour les longues vidéos : les plus sûres d'abord.
+CROP_PICK = "all"  # area (plus grandes), conf, median (taille typique), all
+CROP_VIEWS = 16
+
+
+def pick_views(hits, how=None, n=None):
+    """Vues d'une piste soumises à la reconnaissance. Les plus grandes boîtes débordent souvent
+    sur une voisine ; la taille typique de la piste est plus sûre."""
+    how, n = how or CROP_PICK, n or CROP_VIEWS
+    if how == "all":
+        return hits if len(hits) <= n else sorted(hits, key=lambda h: -h[4])[:n]
+    if how == "conf":
+        return sorted(hits, key=lambda h: -h[4])[:n]
+    if how == "median":
+        mid = float(np.median([h[0] for h in hits]))
+        return sorted(hits, key=lambda h: abs(np.log(max(h[0], 1) / max(mid, 1))))[:n]
+    return sorted(hits, key=lambda h: -h[0])[:n]
+
+
 def square_crop(img, box, pad=0.15, focus=True):
     """Découpe carrée centrée sur la boîte. focus : ce qui dépasse de la boîte (pièces voisines,
     fond) est flouté et atténué, pour que la reconnaissance regarde la pièce et pas son
@@ -231,14 +252,13 @@ class Scanner:
             if r.boxes.id is None:
                 continue
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            for tid, box in zip(r.boxes.id.int().tolist(), r.boxes.xyxy.tolist()):
+            for tid, box, score in zip(r.boxes.id.int().tolist(), r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
                 area = (box[2] - box[0]) * (box[3] - box[1])
-                tracks[tid].append((area, square_crop(rgb, box), i, [round(v, 1) for v in box]))
+                tracks[tid].append((area, square_crop(rgb, box), i, [round(v, 1) for v in box], score))
         kept = [h for h in tracks.values() if len(h) >= min(min_hits, len(frames))]
         counts, scores, details = Counter(), defaultdict(list), []
         for n, hits in enumerate(kept):
-            hits.sort(key=lambda h: -h[0])
-            crops = [h[1] for h in hits[:5] if h[1].size]
+            crops = [h[1] for h in pick_views(hits) if h[1].size]
             if not crops:
                 continue
             part, score = self.classify(crops)
