@@ -27,6 +27,9 @@
   .err { color:var(--bad); }
   .piece { display:grid; grid-template-columns:84px 84px 1fr; gap:12px; align-items:center; padding:12px;
            border:1px solid var(--border); border-radius:10px; margin-bottom:8px; }
+  .piece.doubt { border-color:var(--accent); border-style:dashed; }
+  .piece .hint { grid-column:1 / -1; color:var(--accent); font-size:.85rem; }
+  .box.doubt { border-style:dashed; border-width:3px; }
   .piece.good { border-color:var(--ok); } .piece.rejected { border-color:var(--bad); opacity:.55; }
   .piece img { width:84px; height:84px; object-fit:contain; background:var(--surface-2); border-radius:8px; }
   .fields { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
@@ -225,13 +228,15 @@ function refImage(item) {
 }
 
 function showReview() {
-  rows = result.tracks.map(t => ({ id: t.id, part: t.part, color_id: t.color_id, state: null }));
+  rows = result.tracks.map(t => ({ id: t.id, part: t.part, color_id: t.color_id, state: null,
+                                   orange: !!t.orange, candidates: t.candidates || [] }));
   missed = []; complete = new Set();
   $("pieces").replaceChildren(...rows.map(row => {
     const [ref, setRef] = refImage(row);
     const box = el("div", { className: "piece" });
     const paint = () => {
-      box.className = "piece" + (row.state === "ok" ? " good" : row.state === "reject" ? " rejected" : "");
+      box.className = "piece" + (row.state === "ok" ? " good" : row.state === "reject" ? " rejected"
+        : row.orange ? " doubt" : "");
       setRef(); updateSave();
     };
     row.paint = paint;
@@ -241,6 +246,9 @@ function showReview() {
       el("div", { className: "fields" },
         el("span", { className: "label", textContent: `Pièce ${row.id + 1}` }),
         ...labelFields(row, () => { row.state = "ok"; paint(); }), ok, no));
+    if (row.orange) box.append(el("div", { className: "hint", textContent:
+      "Hésite entre " + row.candidates.map(c => c[0]).join(", ") +
+      " : de ce point de vue elles se ressemblent. Bouge seulement cette pièce (retourne-la) et refilme." }));
     return box;
   }));
   if (!rows.length) $("pieces").append(el("p", { className: "muted", textContent: "Aucune pièce détectée. Encadre-les à la main ci-dessous." }));
@@ -269,7 +277,7 @@ function drawFrame() {
   $("frameComplete").checked = complete.has(frame);
   $("stage").querySelectorAll(".box").forEach(b => b.remove());
   result.tracks.forEach((t, i) => {
-    if (t.boxes[frame] && rows[i].state !== "reject") addBox(t.boxes[frame], "");
+    if (t.boxes[frame] && rows[i].state !== "reject") addBox(t.boxes[frame], rows[i].orange ? "doubt" : "");
   });
   missed.filter(m => m.frame === frame).forEach(m => addBox(m.box, "missed"));
 }

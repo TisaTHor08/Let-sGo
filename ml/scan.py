@@ -78,15 +78,37 @@ CROP_VERSION = 3
 STUD_MIX = 0.0   # poids de l'accord « dimensions en tenons prédites / dimensions du candidat »
 # Les deux étages se trompent sur des pièces différentes : leurs scores s'additionnent.
 # Mesuré sur les vraies boîtes de l'examen (premier étage du tour 4) : 83,8 % é1, 81,3 % é2, 84,7 % à 1,5 é1 + é2.
-FIRST_WEIGHT = 1.5  # à remesurer quand un des deux étages est réentraîné
+FIRST_WEIGHT = 1.5  # par défaut ; remesuré après chaque entraînement (evaluate balance -> balance.json)
 HEAD_MIX = 1.0  # part du classifieur appris (le reste : l'index). Mesuré sur l'examen : 76,8 % seul, 73,4 % à 0,7, 65,6 % index seul
 
 
 # Vues gardées par piste. Mesuré à l'examen : 5 plus grandes 78,0 %, 5 plus sûres 78,3 %,
 # toutes (12) 78,9 % : les plus grandes boîtes débordent souvent sur une voisine, le vote de
 # toutes les vues les compense. Plafond pour les longues vidéos : les plus sûres d'abord.
+# Niveau orange : les deux premiers candidats sont trop proches pour trancher sur ces vues.
+# Mesuré (vraies boîtes) : à 0,03, 22 % des pièces en orange, 74 % des erreurs signalées,
+# 95 % des vertes justes.
+ORANGE_MARGIN = 0.03
+# Filtres de vues, mesurés à l'examen et laissés éteints : écarter les vues recouvertes par une
+# voisine (50 % : 78,0 %, 30 % : 76,5 %) ou en désaccord avec la piste (0,05 : 78,3 %, 0,1 : 78,7 %)
+# fait toujours moins bien que le vote de toutes les vues (78,9 %).
+VIEW_OVERLAP = 0.0  # > 0 : écarte les vues dont la boîte est couverte à ce point par une autre détection
+VIEW_TRIM = 0.0     # > 0 : écarte les vues qui s'éloignent de l'avis de la piste (piste mélangée)
 CROP_PICK = "all"  # area (plus grandes), conf, median (taille typique), all
 CROP_VIEWS = 16
+
+
+def covered(box, others):
+    """Part de la boîte couverte par la plus envahissante des autres détections de l'image."""
+    area = max(1e-9, (box[2] - box[0]) * (box[3] - box[1]))
+    best = 0.0
+    for o in others:
+        if o == box or (abs(o[0] - box[0]) < 0.5 and abs(o[1] - box[1]) < 0.5 and abs(o[2] - box[2]) < 0.5):
+            continue
+        w, h = min(box[2], o[2]) - max(box[0], o[0]), min(box[3], o[3]) - max(box[1], o[1])
+        if w > 0 and h > 0:
+            best = max(best, w * h / area)
+    return best
 
 
 def pick_views(hits, how=None, n=None):
@@ -176,6 +198,9 @@ class Scanner:
         self.studs = dict(np.load(C.STUDS_FILE)) if C.STUDS_FILE.exists() else None
         # Second étage (facultatif) : il ne tranche qu'entre les premiers candidats de l'encodeur.
         self.rerank = None
+        balance = C.MODELS_DIR / "balance.json"
+        self.first_weight = (json.loads(balance.read_text(encoding="utf-8"))["first_weight"]
+                             if balance.exists() else FIRST_WEIGHT)
         if C.RERANK_ONNX.exists() and C.RERANK_HEAD.exists() and C.RERANK_META.exists():
             labels = json.loads(C.RERANK_META.read_text(encoding="utf-8"))
             if labels == self.head_labels:
@@ -195,6 +220,12 @@ class Scanner:
         """[(pièce, score)] du meilleur au moins bon, sur toutes les vues d'une même pièce."""
         stud_mix = STUD_MIX if stud_mix is None else stud_mix
         vecs = embed(self.embedder, crops)
+        if VIEW_TRIM and len(crops) >= 4:
+            # Piste mélangée (deux pièces sous le même numéro) : on garde les vues d'accord entre elles.
+            mean = vecs.mean(0)
+            agree = vecs @ (mean / np.linalg.norm(mean))
+            keep = agree >= np.median(agree) - VIEW_TRIM
+            vecs, crops = vecs[keep], [c for c, k in zip(crops, keep) if k]
         score = (vecs @ self.head.T).mean(0)
         if self.studs is not None and stud_mix:
             score = score + stud_mix * self.stud_logp(self.studs, vecs)
@@ -205,7 +236,8 @@ class Scanner:
             s2 = (v2 @ head.T).mean(0)
             if studs is not None and stud_mix:
                 s2 = s2 + stud_mix * self.stud_logp(studs, v2)
-            score = (FIRST_WEIGHT * score + s2) / (1 + FIRST_WEIGHT)
+            w = self.first_weight
+            score = (w * score + s2) / (1 + w)
             order = np.argsort(-score)
         return [(self.head_labels[k], float(score[k])) for k in order[:10]]
 
@@ -244,7 +276,7 @@ class Scanner:
             raise ValueError("La vidéo ne contient aucune image lisible")
         # Nouvelle instance par vidéo : l'état ByteTrack ne doit pas fuir d'un scan à l'autre.
         detector = YOLO(str(C.DETECTOR_ONNX), task="detect")
-        tracks = defaultdict(list)
+        tracks, frame_boxes = defaultdict(list), defaultdict(list)
         for i, frame in enumerate(frames):
             report(5 + int(55 * i / len(frames)), f"Détection : image {i + 1}/{len(frames)}", None)
             r = detector.track(frame, persist=True, tracker=str(Path(__file__).with_name("tracker.yaml")),
@@ -252,21 +284,30 @@ class Scanner:
             if r.boxes.id is None:
                 continue
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            frame_boxes[i] = r.boxes.xyxy.tolist()
             for tid, box, score in zip(r.boxes.id.int().tolist(), r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
                 area = (box[2] - box[0]) * (box[3] - box[1])
                 tracks[tid].append((area, square_crop(rgb, box), i, [round(v, 1) for v in box], score))
         kept = [h for h in tracks.values() if len(h) >= min(min_hits, len(frames))]
         counts, scores, details = Counter(), defaultdict(list), []
         for n, hits in enumerate(kept):
-            crops = [h[1] for h in pick_views(hits) if h[1].size]
+            views = pick_views(hits)
+            if VIEW_OVERLAP:
+                # Vue cachée en partie par une voisine : boîte tronquée ou débordante.
+                clear = [h for h in views if covered(h[3], frame_boxes[h[2]]) < VIEW_OVERLAP]
+                views = clear if len(clear) >= 3 else sorted(views, key=lambda h: covered(h[3], frame_boxes[h[2]]))[:3]
+            crops = [h[1] for h in views if h[1].size]
             if not crops:
                 continue
-            part, score = self.classify(crops)
+            ranked = self.candidates(crops) if self.head is not None and HEAD_MIX >= 1 else None
+            part, score = ranked[0] if ranked else self.classify(crops)
             cid, cname = self.color(crops, self.parts.get(part, {}).get("colors"))
             counts[part, cid, cname] += 1
             scores[part, cid, cname].append(score)
             item = {"id": len(details), "part": part, "color_id": cid, "color": cname,
                     "score": round(float(score), 3), "crops": len(crops),
+                    "candidates": [[p, round(float(v), 4)] for p, v in ranked[:3]] if ranked else [],
+                    "orange": bool(ranked and len(ranked) > 1 and ranked[0][1] - ranked[1][1] < ORANGE_MARGIN),
                     "boxes": {str(h[2]): h[3] for h in hits}}
             if save_to:
                 for k, crop in enumerate(crops):

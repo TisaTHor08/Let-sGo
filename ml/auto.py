@@ -124,6 +124,7 @@ class Settings:
             self.detector_more = ["--epochs", 2, "--batch", 4, "--imgsz", 320, "--workers", 0]
             self.embedder = ["--batch", 8, "--workers", 0, "--snapshots", 4]
             self.epochs, self.more_epochs = 3, 2
+            self.rerank = []
         else:
             # Scènes chargées et tirage équilibré : chaque pièce doit être vue souvent
             # « comme à la caméra », sinon l'encodeur n'apprend que les rendus propres.
@@ -140,6 +141,12 @@ class Settings:
             self.embedder = ["--backbone", "dinov2b", "--batch", 96, "--snapshots", 10, "--workers", 8,
                              "--drop-path", 0.15, "--layer-decay", 0.75, "--weight-decay", 0.05, "--lr", 1e-4]
             self.epochs, self.more_epochs = 10, 4
+            # Second étage : mêmes pièces vues en 336 px, appris à séparer chaque pièce de ses
+            # 5 sosies les plus proches ; il part du premier étage qui vient d'être entraîné.
+            self.rerank = ["train", "embedder", "--role", "rerank", "--backbone", "dinov2b", "--imgsz", 336,
+                           "--batch", 40, "--workers", 8, "--epochs", 3, "--lr", 3e-5, "--hard-k", 5,
+                           "--hard-weight", 1.0, "--drop-path", 0.15, "--layer-decay", 0.75,
+                           "--weight-decay", 0.05]
         self.pieces = pieces
         self.n_refs = min(pieces or 10**9,
                           sum(1 for v in C.load_manifest()["parts"].values() if v.get("ldraw")))
@@ -217,6 +224,9 @@ def improve(s, target, max_rounds):
         # comprises) : affiner un modèle déjà spécialisé le fait apprendre par cœur sans progrès.
         step("embedder", lambda: run(embedder_args(s, f"embedder_r{r}", s.epochs, False)))
         step("index", lambda: run(["index"]))
+        if s.rerank:
+            step("rerank", lambda: run([*s.rerank, "--name", f"rerank_r{r}", "--init", C.EMBEDDER_PT]))
+        step("balance", lambda: run(["evaluate", "balance"]))
         if last["found"] < 0.99 or r % 3 == 0:  # objectif : 99 % des pièces trouvées
             step("detector", lambda: run(["train", "detector", *s.detector_more, "--name", f"detector_r{r}",
                                           "--init", C.MODELS_DIR / "detector.pt"]))

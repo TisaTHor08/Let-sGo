@@ -1,5 +1,6 @@
 """Vitrine : après chaque examen, deux images d'exemple annotées et le score dans le README,
-poussés sur GitHub. Vert : bonne pièce. Rouge : trouvée mais mal identifiée. Gris : pas trouvée.
+poussés sur GitHub. Vert : bonne pièce. Orange : hésite entre des pièces de même forme vue
+d'ici (à refilmer). Rouge : trouvée mais mal identifiée. Gris : pas trouvée.
 
   showcase.py          met à jour les images et le README (sans envoyer)
   showcase.py --push   puis commit et push (README.md et docs/ seulement)
@@ -19,6 +20,7 @@ DOCS = C.PROJECT_DIR / "docs"
 README = C.PROJECT_DIR / "README.md"
 START, END = "<!-- SCORE -->", "<!-- /SCORE -->"
 GREEN, RED, GREY, WHITE = (80, 200, 60), (50, 50, 235), (150, 150, 150), (245, 245, 245)
+ORANGE = (0, 150, 255)
 
 
 def label(canvas, text, x, y, color):
@@ -45,9 +47,12 @@ def example(scanner, frames, out):
         if best is not None and iou(best["boxes"][str(f)], box) >= 0.5:
             used.add(best["id"])
             found += 1
-            if same_shape(scanner.parts, part, best["part"]):
+            ok = same_shape(scanner.parts, part, best["part"])
+            good += ok
+            if best.get("orange"):
+                color, text = ORANGE, " ou ".join(p for p, _ in best["candidates"][:2]) + " ?"
+            elif ok:
                 color, text = GREEN, best["part"]
-                good += 1
             else:
                 color, text = RED, f"{best['part']} (vrai {part})"
             box = best["boxes"][str(f)]
@@ -59,7 +64,7 @@ def example(scanner, frames, out):
     n = max(len(truth), 1)
     cv2.rectangle(canvas, (0, canvas.shape[0] - 46), (canvas.shape[1], canvas.shape[0]), (20, 20, 20), -1)
     cv2.putText(canvas, f"justes {good}/{len(truth)} ({good / n:.0%})   trouvees {found}/{len(truth)}   "
-                        f"(vert : juste, rouge : faux, gris : non trouvee)",
+                        f"(vert : juste, orange : hesite, rouge : faux, gris : non trouvee)",
                 (16, canvas.shape[0] - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.7, WHITE, 2, cv2.LINE_AA)
     out.parent.mkdir(parents=True, exist_ok=True)
     ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -91,10 +96,15 @@ def update():
         f"| Pièces bien identifiées | **{report.get('score', 0):.1%}** (objectif 80 %) |",
         f"| Pièces trouvées | {report.get('found', 0):.1%} |",
         f"| Bonne pièce et bonne couleur | {report.get('color', 0):.1%} |",
+        *([f"| Erreurs : non trouvées / boîtes du suivi / reconnaissance | "
+           + " / ".join(f"{v:.1%}" for v in report["causes"].values()) + " |"] if "causes" in report else []),
+        *([f"| Pièces en orange (hésitation signalée, à refilmer) | {report['orange']['share']:.1%} ; "
+           f"vertes justes à {report['orange']['green_correct']:.1%} |"] if "orange" in report else []),
         f"| Pièces connues | {pieces} |",
         f"| Évolution | {curve} |",
         "",
-        "Scènes synthétiques, pas de vraies vidéos. Vert : bonne pièce, rouge : trouvée mais mal identifiée, "
+        "Scènes synthétiques, pas de vraies vidéos. Vert : bonne pièce, orange : hésite entre des pièces de "
+        "même forme vue d'ici, rouge : trouvée mais mal identifiée, "
         "gris : pas trouvée.",
         "",
         *[f"![{n}](docs/{n})\n" for n in shown],
